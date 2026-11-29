@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"slices"
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/crypto"
@@ -43,6 +44,9 @@ func SendWithdrawal(ctx context.Context, assetId, destination, tag, amount, trac
 	return withdrawalTransaction(ctx, traceId, MixinFeeUserId, fee.AssetID, fee.Amount, assetId, destination, tag, memo, amount, nil, nil, u)
 }
 
+// WithdrawalWithUtxos uses the supplied outputs to fund a withdrawal. When the
+// fee and withdrawal use the same asset, both lists fund one transaction. Each
+// distinct input is spent once. Two empty lists enable automatic selection.
 func WithdrawalWithUtxos(ctx context.Context, traceId, feeAssetId, feeAmount, assetId, destination, tag, memo, amount string, utxos, feeUtxos []*Output, u *SafeUser) ([]*SequencerTransactionRequest, error) {
 	return withdrawalTransaction(ctx, traceId, MixinFeeUserId, feeAssetId, feeAmount, assetId, destination, tag, memo, amount, utxos, feeUtxos, u)
 }
@@ -57,7 +61,16 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 			Amount:     feeAmount,
 			MixAddress: NewUUIDMixAddress([]string{feeReceiverId}, 1),
 		}}
-		tx, err := SendTransaction(ctx, assetId, recipients, traceId, []byte(memo), nil, u)
+		inputs, err := sameAssetWithdrawalInputs(utxos, feeUtxos)
+		if err != nil {
+			return nil, err
+		}
+		var tx *SequencerTransactionRequest
+		if len(inputs) > 0 {
+			tx, err = SendTransactionWithOutputs(ctx, assetId, recipients, inputs, traceId, []byte(memo), nil, u)
+		} else {
+			tx, err = SendTransaction(ctx, assetId, recipients, traceId, []byte(memo), nil, u)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +147,7 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		amt := common.NewIntegerFromString(o.Amount)
 		totalFeeInput = totalFeeInput.Add(amt)
 		unspentFeeOutputs = append(unspentFeeOutputs, o)
-		if totalFeeInput.Cmp(totalOutput) >= 0 {
+		if totalFeeInput.Cmp(totalFeeOutput) >= 0 {
 			break
 		}
 	}
@@ -219,4 +232,28 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		return nil, fmt.Errorf("SendRawTransaction(%s): %w", traceId, err)
 	}
 	return results, nil
+}
+
+func sameAssetWithdrawalInputs(utxos, feeUtxos []*Output) ([]*Output, error) {
+	type outpoint struct {
+		hash  crypto.Hash
+		index uint
+	}
+	seen := make(map[outpoint]bool)
+	var inputs []*Output
+	for _, out := range slices.Concat(utxos, feeUtxos) {
+		if out == nil {
+			return nil, fmt.Errorf("nil withdrawal input")
+		}
+		hash, err := crypto.HashFromString(out.TransactionHash)
+		if err != nil {
+			return nil, fmt.Errorf("invalid withdrawal input transaction hash: %w", err)
+		}
+		key := outpoint{hash, out.OutputIndex}
+		if !seen[key] {
+			seen[key] = true
+			inputs = append(inputs, out)
+		}
+	}
+	return inputs, nil
 }

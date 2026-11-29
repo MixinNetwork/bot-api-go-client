@@ -215,7 +215,7 @@ func SendTransactionWithOutputs(ctx context.Context, assetId string, recipients 
 		return nil, &UtxoInsufficientError{
 			TotalInput:  totalInput,
 			TotalOutput: totalOutput,
-			OutputSize:  1,
+			OutputSize:  len(utxos),
 		}
 	}
 	changeAmount := totalInput.Sub(totalOutput)
