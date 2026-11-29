@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
@@ -9,13 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptrace"
-	"net/url"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
 )
 
 const (
@@ -24,6 +22,7 @@ const (
 	pongWait        = 10 * time.Second
 	pingPeriod      = (pongWait * 9) / 10
 
+	blazeSubprotocol    = "Mixin-Blaze-1"
 	createMessageAction = "CREATE_MESSAGE"
 	maximumButtons      = 18
 )
@@ -131,9 +130,6 @@ type messageContext struct {
 	transactions *tmap
 	readBuffer   chan MessageView
 	writeBuffer  chan []byte
-
-	deadMu sync.Mutex
-	dead   map[string]time.Time
 }
 
 type SystemConversationPayload struct {
@@ -144,11 +140,11 @@ type SystemConversationPayload struct {
 }
 
 type BlazeClient struct {
-	mc     *messageContext
-	uid    string
-	sid    string
-	key    string
-	dailer *websocket.Dialer
+	mc          *messageContext
+	uid         string
+	sid         string
+	key         string
+	dialOptions websocket.DialOptions
 }
 
 type BlazeListener interface {
@@ -162,29 +158,26 @@ func NewBlazeClientWithSafeUser(user *SafeUser) *BlazeClient {
 }
 
 func NewBlazeClient(uid, sid, key string) *BlazeClient {
-	client := BlazeClient{
+	return &BlazeClient{
 		mc: &messageContext{
 			transactions: newTmap(),
 			readBuffer:   make(chan MessageView, 102400),
-			writeBuffer:  make(chan []byte, 102400),
+			writeBuffer:  make(chan []byte),
 		},
 		uid: uid,
 		sid: sid,
 		key: key,
 	}
-	client.SetupDailer(nil)
-	return &client
 }
 
-func (b *BlazeClient) SetupDailer(dailer *websocket.Dialer) {
-	if dailer == nil {
-		dailer = &websocket.Dialer{}
+// SetDialOptions configures subsequent Blaze handshakes. Call it before Loop.
+// Blaze supplies the signed headers and subprotocol. Pass nil to restore defaults.
+func (b *BlazeClient) SetDialOptions(options *websocket.DialOptions) {
+	if options == nil {
+		b.dialOptions = websocket.DialOptions{}
+		return
 	}
-	dailer.Subprotocols = []string{"Mixin-Blaze-1"}
-	if dailer.HandshakeTimeout == 0 {
-		dailer.HandshakeTimeout = time.Second * 5
-	}
-	b.dailer = dailer
+	b.dialOptions = *options
 }
 
 func (b *BlazeClient) Loop(ctx context.Context, listener BlazeListener) error {
@@ -192,51 +185,53 @@ func (b *BlazeClient) Loop(ctx context.Context, listener BlazeListener) error {
 	if err != nil {
 		return err
 	}
-	pumpCtx, cancelPumps := context.WithCancel(ctx)
-	readDone := make(chan struct{})
+	pumpCtx, stop := context.WithCancelCause(ctx)
 	var pumps sync.WaitGroup
 	defer func() {
-		cancelPumps()
-		conn.Close()
-		// Finish this connection's pumps before the client can reconnect.
+		stop(nil)
+		conn.CloseNow()
 		pumps.Wait()
 	}()
-	pumps.Add(2)
-	go func() {
-		defer pumps.Done()
-		writePump(pumpCtx, conn, b.mc)
-	}()
-	go func() {
-		defer pumps.Done()
-		defer close(readDone)
-		defer cancelPumps()
-		readPump(pumpCtx, conn, b.mc)
-	}()
+	pumps.Go(func() { stop(readPump(pumpCtx, conn, b.mc)) })
+	pumps.Go(func() { stop(blazeHeartbeat(pumpCtx, conn, pingPeriod, pongWait)) })
 
-	if err = writeMessageAndWait(ctx, b.mc, "LIST_PENDING_MESSAGES", nil); err != nil {
-		return blazeRequestError(ctx, err)
+	// Subscribe before admitting application writes, including sends already
+	// waiting when this connection opens.
+	err = blazeRequest(pumpCtx, b.mc.transactions, "LIST_PENDING_MESSAGES", nil, func(data []byte) error {
+		return writeGzipToConn(pumpCtx, conn, data)
+	})
+	if err == nil {
+		pumps.Go(func() { stop(writePump(pumpCtx, conn, b.mc)) })
+		err = b.dispatch(pumpCtx, listener)
+	} else {
+		err = blazeRequestError(pumpCtx, err)
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if pumpCtx.Err() != nil && errors.Is(err, pumpCtx.Err()) {
+		return context.Cause(pumpCtx)
+	}
+	return err
+}
 
+func (b *BlazeClient) dispatch(ctx context.Context, listener BlazeListener) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-readDone:
-			return ctx.Err()
 		case msg := <-b.mc.readBuffer:
 			if msg.Source == "ACKNOWLEDGE_MESSAGE_RECEIPT" {
-				err = listener.OnAckReceipt(ctx, msg, b.uid)
-				if err != nil {
+				if err := listener.OnAckReceipt(ctx, msg, b.uid); err != nil {
 					return err
 				}
 			} else {
-				err = listener.OnMessage(ctx, msg, b.uid)
-				if err != nil {
+				if err := listener.OnMessage(ctx, msg, b.uid); err != nil {
 					return err
 				}
 				if listener.SyncAck() {
 					params := map[string]any{"message_id": msg.MessageId, "status": "READ"}
-					if err = writeMessageAndWait(ctx, b.mc, "ACKNOWLEDGE_MESSAGE_RECEIPT", params); err != nil {
+					if err := writeMessageAndWait(ctx, b.mc, "ACKNOWLEDGE_MESSAGE_RECEIPT", params); err != nil {
 						return blazeRequestError(ctx, err)
 					}
 				}
@@ -364,106 +359,47 @@ func (b *BlazeClient) SendGroupAppButton(ctx context.Context, conversationId, re
 	return blazeRequestError(ctx, writeMessageAndWait(ctx, b.mc, createMessageAction, params))
 }
 
-func (b *BlazeClient) connectMixinBlaze(ctx context.Context) (*websocket.Conn, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	user := &SafeUser{
-		UserId:            b.uid,
-		SessionId:         b.sid,
-		SessionPrivateKey: b.key,
-	}
-	u := url.URL{Scheme: "wss", Host: blazeUri, Path: "/"}
-	header := make(http.Header)
-	header.Set(requestIDHeader, UuidNewV4().String())
-	header.Set("User-Agent", userAgent)
-	if err := signRequestHeaders(header, http.MethodGet, u.RequestURI(), nil, user); err != nil {
-		return nil, err
-	}
-	warnDefaultUserAgent(userAgent)
-	// The WebSocket dialer uses socket deadlines while reading the HTTP
-	// upgrade response. Also close the socket on explicit cancellation.
-	var stopClose func() bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(info httptrace.GotConnInfo) {
-			stopClose = context.AfterFunc(ctx, func() { _ = info.Conn.Close() })
-		},
-	})
-	defer func() {
-		if stopClose != nil {
-			stopClose()
-		}
-	}()
-	conn, _, err := b.dailer.DialContext(ctx, u.String(), header)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if conn != nil {
-			conn.Close()
-		}
-		return nil, ctxErr
-	}
-	if err != nil {
-		if strings.Contains(err.Error(), "timeout") {
-			blazeUri = DefaultBlazeHost
-		}
-		return nil, err
-	}
-	return conn, nil
-}
-
 func readPump(ctx context.Context, conn *websocket.Conn, mc *messageContext) error {
-	defer conn.Close()
-
-	conn.SetReadDeadline(time.Now().Add(pongWait))
-	conn.SetPongHandler(func(string) error {
-		err := conn.SetReadDeadline(time.Now().Add(pongWait))
-		if err != nil {
-			return BlazeServerError(ctx, err)
-		}
-		return nil
-	})
-
 	for {
-		err := conn.SetReadDeadline(time.Now().Add(pongWait))
+		typ, reader, err := conn.Reader(ctx)
 		if err != nil {
-			return BlazeServerError(ctx, err)
+			return err
 		}
-		messageType, wsReader, err := conn.NextReader()
-		if err != nil {
-			return BlazeServerError(ctx, err)
+		if typ != websocket.MessageBinary {
+			return fmt.Errorf("unexpected Blaze message type %v", typ)
 		}
-		if messageType != websocket.BinaryMessage {
-			return BlazeServerError(ctx, fmt.Errorf("invalid message type %d", messageType))
-		}
-		err = parseMessage(ctx, mc, wsReader)
-		if err != nil {
-			return BlazeServerError(ctx, err)
+		if err := parseMessage(ctx, mc, reader); err != nil {
+			return err
 		}
 	}
 }
 
 func writePump(ctx context.Context, conn *websocket.Conn, mc *messageContext) error {
-	ticker := time.NewTicker(pingPeriod)
-	defer func() {
-		ticker.Stop()
-		conn.Close()
-	}()
 	for {
-		if ctx.Err() != nil {
-			return nil
-		}
 		select {
-		case data := <-mc.writeBuffer:
-			err := writeGzipToConn(conn, data)
-			if err != nil {
-				return BlazeServerError(ctx, err)
-			}
 		case <-ctx.Done():
-			return nil
+			return ctx.Err()
+		case data := <-mc.writeBuffer:
+			if err := writeGzipToConn(ctx, conn, data); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func blazeHeartbeat(ctx context.Context, conn *websocket.Conn, interval, timeout time.Duration) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-ticker.C:
-			conn.SetWriteDeadline(time.Now().Add(writeWait))
-			err := conn.WriteMessage(websocket.PingMessage, nil)
+			pingCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := conn.Ping(pingCtx)
+			cancel()
 			if err != nil {
-				return BlazeServerError(ctx, err)
+				return err
 			}
 		}
 	}
@@ -485,13 +421,28 @@ func blazeRequestError(ctx context.Context, err error) error {
 }
 
 func writeMessageAndWait(ctx context.Context, mc *messageContext, action string, params map[string]any) error {
+	return blazeRequest(ctx, mc.transactions, action, params, func(data []byte) error {
+		timer := time.NewTimer(keepAlivePeriod)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return fmt.Errorf("timeout to write %s", action)
+		case mc.writeBuffer <- data:
+			return nil
+		}
+	})
+}
+
+func blazeRequest(ctx context.Context, transactions *tmap, action string, params map[string]any, send func([]byte) error) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		resp := make(chan BlazeMessage, 1)
 		id := UuidNewV4().String()
-		mc.transactions.set(id, func(t BlazeMessage) error {
+		transactions.set(id, func(t BlazeMessage) error {
 			// The waiter may have already returned. Never block or fail the
 			// shared reader when delivering an individual request's response.
 			select {
@@ -502,34 +453,22 @@ func writeMessageAndWait(ctx context.Context, mc *messageContext, action string,
 		})
 		blazeMessage, err := json.Marshal(BlazeMessage{Id: id, Action: action, Params: params})
 		if err != nil {
-			mc.transactions.retrieve(id)
+			transactions.retrieve(id)
 			return err
 		}
-		writeTimer := time.NewTimer(keepAlivePeriod)
-		select {
-		case <-ctx.Done():
-			writeTimer.Stop()
-			mc.transactions.retrieve(id)
-			mc.deadRemember(id)
-			return ctx.Err()
-		case <-writeTimer.C:
-			mc.transactions.retrieve(id)
-			mc.deadRemember(id)
-			return fmt.Errorf("timeout to write %s %v", action, params)
-		case mc.writeBuffer <- blazeMessage:
-			writeTimer.Stop()
+		if err := send(blazeMessage); err != nil {
+			transactions.retrieve(id)
+			return err
 		}
 
 		responseTimer := time.NewTimer(keepAlivePeriod)
 		select {
 		case <-ctx.Done():
 			responseTimer.Stop()
-			mc.transactions.retrieve(id)
-			mc.deadRemember(id)
+			transactions.abandon(id)
 			return ctx.Err()
 		case <-responseTimer.C:
-			mc.transactions.retrieve(id)
-			mc.deadRemember(id)
+			transactions.abandon(id)
 			return fmt.Errorf("timeout to wait %s %v", action, params)
 		case response := <-resp:
 			responseTimer.Stop()
@@ -556,47 +495,51 @@ func writeMessageAndWait(ctx context.Context, mc *messageContext, action string,
 	}
 }
 
-func writeGzipToConn(conn *websocket.Conn, msg []byte) error {
-	conn.SetWriteDeadline(time.Now().Add(writeWait))
-	wsWriter, err := conn.NextWriter(websocket.BinaryMessage)
+func writeGzipToConn(ctx context.Context, conn *websocket.Conn, msg []byte) error {
+	var compressed bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&compressed, 3)
 	if err != nil {
 		return err
 	}
-	gzWriter, err := gzip.NewWriterLevel(wsWriter, 3)
-	if err != nil {
+	if _, err := gz.Write(msg); err != nil {
 		return err
 	}
-	if _, err := gzWriter.Write(msg); err != nil {
+	if err := gz.Close(); err != nil {
 		return err
 	}
-
-	if err := gzWriter.Close(); err != nil {
-		return err
-	}
-	return wsWriter.Close()
+	writeCtx, cancel := context.WithTimeout(ctx, writeWait)
+	defer cancel()
+	return conn.Write(writeCtx, websocket.MessageBinary, compressed.Bytes())
 }
 
-func parseMessage(ctx context.Context, mc *messageContext, wsReader io.Reader) error {
-	var message BlazeMessage
+func decodeBlazeMessage(wsReader io.Reader, message *BlazeMessage) error {
 	gzReader, err := gzip.NewReader(wsReader)
 	if err != nil {
 		return err
 	}
 	defer gzReader.Close()
-	if err = json.NewDecoder(gzReader).Decode(&message); err != nil {
+	if err = json.NewDecoder(gzReader).Decode(message); err != nil {
 		return err
 	}
-	transaction := mc.transactions.retrieve(message.Id)
+	// Finish the gzip stream (including its checksum) and the WebSocket message
+	// before dispatching it or asking Coder for the next reader.
+	_, err = io.Copy(io.Discard, gzReader)
+	return err
+}
+
+func parseMessage(ctx context.Context, mc *messageContext, wsReader io.Reader) error {
+	var message BlazeMessage
+	if err := decodeBlazeMessage(wsReader, &message); err != nil {
+		return err
+	}
+	transaction, abandoned := mc.transactions.retrieve(message.Id)
 	if transaction != nil {
 		return transaction(message)
 	}
 	// Responses can arrive after their waiter has timed out or been canceled.
 	// Drop them instead of delivering them as incoming messages. Error and
 	// empty responses are not incoming messages either.
-	if mc.deadForget(message.Id) {
-		return nil
-	}
-	if message.Error != nil || len(message.Data) == 0 {
+	if abandoned || message.Error != nil || len(message.Data) == 0 {
 		return nil
 	}
 
@@ -605,7 +548,7 @@ func parseMessage(ctx context.Context, mc *messageContext, wsReader io.Reader) e
 	}
 
 	var msg MessageView
-	if err = json.Unmarshal(message.Data, &msg); err != nil {
+	if err := json.Unmarshal(message.Data, &msg); err != nil {
 		return err
 	}
 	if msg.MessageId == "" {
@@ -618,7 +561,6 @@ func parseMessage(ctx context.Context, mc *messageContext, wsReader io.Reader) e
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		timer.Reset(keepAlivePeriod)
 		return fmt.Errorf("timeout to handle %s %s", msg.Category, msg.MessageId)
 	case mc.readBuffer <- msg:
 	}
@@ -628,6 +570,7 @@ func parseMessage(ctx context.Context, mc *messageContext, wsReader io.Reader) e
 type tmap struct {
 	mutex sync.Mutex
 	m     map[string]mixinTransaction
+	dead  map[string]time.Time
 }
 
 type mixinTransaction func(BlazeMessage) error
@@ -638,11 +581,14 @@ func newTmap() *tmap {
 	}
 }
 
-func (m *tmap) retrieve(key string) mixinTransaction {
+func (m *tmap) retrieve(key string) (mixinTransaction, bool) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	defer delete(m.m, key)
-	return m.m[key]
+	callback := m.m[key]
+	delete(m.m, key)
+	_, abandoned := m.dead[key]
+	delete(m.dead, key)
+	return callback, abandoned
 }
 
 func (m *tmap) set(key string, t mixinTransaction) {
@@ -651,31 +597,22 @@ func (m *tmap) set(key string, t mixinTransaction) {
 	m.m[key] = t
 }
 
-// deadRemember marks a request id whose waiter has abandoned it. Responses to
-// abandoned requests must be dropped instead of delivered as incoming messages.
-func (mc *messageContext) deadRemember(id string) {
-	mc.deadMu.Lock()
-	defer mc.deadMu.Unlock()
-	if mc.dead == nil {
-		mc.dead = make(map[string]time.Time)
+// Remove the waiter and mark its late reply under the same lock as retrieve.
+func (m *tmap) abandon(id string) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if _, waiting := m.m[id]; !waiting {
+		return
+	}
+	delete(m.m, id)
+	if m.dead == nil {
+		m.dead = make(map[string]time.Time)
 	}
 	now := time.Now()
-	for k, t := range mc.dead {
+	for k, t := range m.dead {
 		if now.Sub(t) > time.Minute {
-			delete(mc.dead, k)
+			delete(m.dead, k)
 		}
 	}
-	mc.dead[id] = now
-}
-
-// deadForget reports and removes a request id from the dead set.
-func (mc *messageContext) deadForget(id string) bool {
-	mc.deadMu.Lock()
-	defer mc.deadMu.Unlock()
-	if mc.dead == nil {
-		return false
-	}
-	_, ok := mc.dead[id]
-	delete(mc.dead, id)
-	return ok
+	m.dead[id] = now
 }

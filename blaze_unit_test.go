@@ -8,11 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"testing/synctest"
-	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,15 +20,6 @@ func TestBlazeClientMessageHelpers(t *testing.T) {
 	user, _ := newTestSafeUser(t.Name())
 	client := NewBlazeClientWithSafeUser(user)
 	assert.Equal(t, user.UserId, client.uid)
-	assert.Equal(t, []string{"Mixin-Blaze-1"}, client.dailer.Subprotocols)
-	assert.Equal(t, 5*time.Second, client.dailer.HandshakeTimeout)
-
-	dialer := &websocket.Dialer{HandshakeTimeout: time.Second}
-	client.SetupDailer(dialer)
-	assert.Same(t, dialer, client.dailer)
-	assert.Equal(t, []string{"Mixin-Blaze-1"}, dialer.Subprotocols)
-	assert.Equal(t, time.Second, dialer.HandshakeTimeout)
-
 	received := make(chan BlazeMessage, 10)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -42,7 +32,7 @@ func TestBlazeClientMessageHelpers(t *testing.T) {
 					continue
 				}
 				received <- message
-				if transaction := client.mc.transactions.retrieve(message.Id); transaction != nil {
+				if transaction, _ := client.mc.transactions.retrieve(message.Id); transaction != nil {
 					_ = transaction(BlazeMessage{Id: message.Id})
 				}
 			case <-stop:
@@ -170,6 +160,7 @@ func TestBlazeSendTimeoutPreservesServerError(t *testing.T) {
 		require.Error(t, err)
 		assert.JSONEq(t, `{"status":500,"code":7000,"description":"Blaze server error."}`, err.Error())
 		assert.Empty(t, client.mc.transactions.m)
+		assert.Empty(t, client.mc.writeBuffer, "an expired send must not be sent on reconnect")
 	})
 }
 
@@ -237,7 +228,7 @@ func TestBlazeIgnoresLateResponses(t *testing.T) {
 						}
 					}
 					require.NoError(t, parseMessage(context.Background(), mc, gzipBlazeMessage(t, BlazeMessage{Id: request.Id, Action: action})))
-					assert.Empty(t, mc.dead, "late responses must release their abandoned request ids")
+					assert.Empty(t, mc.transactions.dead, "late responses must release their abandoned request ids")
 
 					require.NoError(t, parseMessage(context.Background(), mc, gzipBlazeMessage(t, BlazeMessage{Id: pending.Id, Action: action})))
 					require.NoError(t, <-done, "unrelated requests must still complete")
@@ -262,7 +253,7 @@ func TestBlazeResponseCallbackAfterCancellation(t *testing.T) {
 			require.NoError(t, json.Unmarshal(<-mc.writeBuffer, &request))
 
 			// Model cancellation after parseMessage has retrieved the callback.
-			callback := mc.transactions.retrieve(request.Id)
+			callback, _ := mc.transactions.retrieve(request.Id)
 			require.NotNil(t, callback)
 			cancel()
 			require.ErrorIs(t, <-done, context.Canceled)
@@ -284,7 +275,9 @@ func TestParseBlazeMessage(t *testing.T) {
 		err := parseMessage(context.Background(), mc, gzipBlazeMessage(t, BlazeMessage{Id: "id", Action: "RESPONSE"}))
 		require.NoError(t, err)
 		assert.True(t, called)
-		assert.Nil(t, mc.transactions.retrieve("id"))
+		callback, abandoned := mc.transactions.retrieve("id")
+		assert.Nil(t, callback)
+		assert.False(t, abandoned)
 	})
 
 	t.Run("incoming message", func(t *testing.T) {
@@ -304,6 +297,17 @@ func TestParseBlazeMessage(t *testing.T) {
 	t.Run("invalid gzip", func(t *testing.T) {
 		err := parseMessage(context.Background(), testMessageContext(), bytes.NewReader([]byte("invalid")))
 		assert.Error(t, err)
+	})
+
+	t.Run("corrupt gzip checksum", func(t *testing.T) {
+		mc := testMessageContext()
+		data, err := io.ReadAll(gzipBlazeMessage(t, BlazeMessage{
+			Action: createMessageAction, Data: mustJSON(t, MessageView{MessageId: "corrupt"}),
+		}))
+		require.NoError(t, err)
+		data[len(data)-8] ^= 1
+		require.ErrorIs(t, parseMessage(t.Context(), mc, bytes.NewReader(data)), gzip.ErrChecksum)
+		require.Empty(t, mc.readBuffer)
 	})
 }
 
