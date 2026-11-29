@@ -102,7 +102,7 @@ type ComputerFeeResponse struct {
 	Error `json:"error"`
 }
 
-func computerRequest(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+func doComputerRequest(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, computerUri+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -112,11 +112,19 @@ func computerRequest(ctx context.Context, method, path string, body []byte) ([]b
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode >= 500 {
+		resp.Body.Close()
 		return nil, errors.Wrap(ServerError(ctx, nil), fmt.Sprintf("response status code %d", resp.StatusCode))
 	}
+	return resp, nil
+}
+
+func computerRequest(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	resp, err := doComputerRequest(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 	return io.ReadAll(resp.Body)
 }
 
@@ -198,15 +206,32 @@ func ComputerDeployExternalAsset(ctx context.Context, assets []string) error {
 		}
 		return fmt.Errorf("cannot deploy asset from Solana: %s", asset)
 	}
-	data, err := json.Marshal(assets)
+	data, err := json.Marshal(map[string][]string{"assets": assets})
 	if err != nil {
 		return err
 	}
-	_, err = computerRequest(ctx, "POST", "/deployed_assets", data)
+	resp, err := doComputerRequest(ctx, http.MethodPost, "/deployed_assets", data)
 	if err != nil {
 		return ServerError(ctx, err)
 	}
-	return err
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return fmt.Errorf("asset deployment returned HTTP %d: %w", resp.StatusCode, err)
+		}
+		return Error{Status: resp.StatusCode, Code: resp.StatusCode, Description: fmt.Sprintf("asset deployment failed: %s", bytes.TrimSpace(detail))}
+	}
+	var result struct {
+		Error *json.RawMessage `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil && err != io.EOF {
+		return fmt.Errorf("decode asset deployment response: %w", err)
+	}
+	if result.Error != nil {
+		return fmt.Errorf("asset deployment failed: %s", *result.Error)
+	}
+	return nil
 }
 
 func LockComputerNonceAccount(ctx context.Context, mix string) (*ComputerNonceAccountResponse, error) {

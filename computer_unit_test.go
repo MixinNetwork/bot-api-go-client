@@ -29,7 +29,10 @@ func TestComputerAPIEndpoints(t *testing.T) {
 			response = `{"error":{"code":404}}`
 		case "/deployed_assets":
 			if r.Method == http.MethodPost {
-				response = `{}`
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"assets":["asset"]}`, string(body))
+				response = `{"assets":[{"asset_id":"asset"}]}`
 			} else {
 				response = `[{"asset_id":"asset","address":"address"}]`
 			}
@@ -83,6 +86,42 @@ func TestComputerAPIEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2", fee.XINAmount)
 	assert.Equal(t, UniqueObjectId(SolanaChainId, "address"), assets[0].GetSolanaAssetId())
+}
+
+func TestComputerDeployExternalAssetResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"invalid asset", 400, `{"error":"id"}`, "id"},
+		{"API rejection", 400, `{"error":{"code":400,"description":"invalid asset"}}`, "invalid asset"},
+		{"empty rejection", 403, "", "403"},
+		{"gateway failure", 502, "bad gateway", "500"},
+		{"error in success response", 200, `{"error":"chain"}`, "chain"},
+		{"invalid JSON", 200, "{", "decode"},
+		{"no content", 204, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := computerClient
+			t.Cleanup(func() { computerClient = old })
+			computerClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			err := ComputerDeployExternalAsset(t.Context(), []string{XINAssetId})
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+			if tc.status >= 400 && tc.status < 500 {
+				var e Error
+				require.ErrorAs(t, err, &e)
+				require.Equal(t, tc.status, e.Status)
+			}
+		})
+	}
 }
 
 func TestComputerRequestHonorsContext(t *testing.T) {

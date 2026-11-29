@@ -92,15 +92,22 @@ func SendTransferTransactionWithOutputs(ctx context.Context, assetId, receiver, 
 
 func SendTransactionUntilSufficient(ctx context.Context, assetId, receiver, amount, traceId string, extra []byte, u *SafeUser) (*SequencerTransactionRequest, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		str, err := SendTransferTransaction(ctx, assetId, receiver, amount, traceId, extra, u)
 		if err == nil {
 			return str, nil
 		}
-		if ue, ok := err.(*UtxoInsufficientError); ok {
-			log.Println(ue)
-			time.Sleep(2 * time.Second)
-		} else {
+		var insufficient *UtxoInsufficientError
+		if !errors.As(err, &insufficient) {
 			return nil, err
+		}
+		log.Println(insufficient)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
 		}
 	}
 }
@@ -126,7 +133,7 @@ func SendTransactionWithUtxosAndChangeOutputs(ctx context.Context, assetId strin
 		// get unspent outputs for asset and may return insufficient outputs error
 		outputs, changeAmount, err = requestUnspentOutputsForRecipients(ctx, assetId, recipients, u)
 		if err != nil {
-			return nil, fmt.Errorf("requestUnspentOutputsForRecipients(%s) => %v", assetId, err)
+			return nil, fmt.Errorf("requestUnspentOutputsForRecipients(%s) => %w", assetId, err)
 		}
 	}
 	// change to the sender
@@ -328,8 +335,8 @@ func BuildRawTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output
 		})
 	}
 
-	if l := tx.AsVersioned().GetExtraLimit(); len(tx.Extra) >= l {
-		return nil, fmt.Errorf("large extra %d > %d", len(tx.Extra), l)
+	if limit := tx.AsVersioned().GetExtraLimit(); len(extra) > limit {
+		return nil, fmt.Errorf("large extra %d > %d", len(extra), limit)
 	}
 	tx.Extra = extra
 	return tx, nil
