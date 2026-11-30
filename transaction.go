@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"strconv"
 	"time"
 
 	"filippo.io/edwards25519"
@@ -112,12 +113,44 @@ func SendTransactionUntilSufficient(ctx context.Context, assetId, receiver, amou
 	}
 }
 
+// parseKernelAmount uses the kernel's decimal precision and size limits.
+func parseKernelAmount(value string) (common.Integer, error) {
+	var amount common.Integer
+	err := amount.UnmarshalJSON([]byte(strconv.Quote(value)))
+	return amount, err
+}
+
+func recipientAmount(r *TransactionRecipient) (common.Integer, error) {
+	if r == nil {
+		return common.Zero, errors.New("nil transaction recipient")
+	}
+	amount, err := parseKernelAmount(r.Amount)
+	if err != nil || amount.Sign() <= 0 {
+		return common.Zero, fmt.Errorf("invalid recipient amount %q", r.Amount)
+	}
+	return amount, nil
+}
+
+func inputAmount(out *Output) (common.Integer, error) {
+	if out == nil {
+		return common.Zero, errors.New("nil transaction input")
+	}
+	amount, err := parseKernelAmount(out.Amount)
+	if err != nil || amount.Sign() <= 0 {
+		return common.Zero, fmt.Errorf("invalid input amount %q", out.Amount)
+	}
+	return amount, nil
+}
+
 func SendTransactionWithChangeOutputs(ctx context.Context, assetId string, recipients []*TransactionRecipient, traceId string, extra []byte, references []string, splitAmount string, splitCount int, u *SafeUser) (*SequencerTransactionRequest, error) {
 	return SendTransactionWithUtxosAndChangeOutputs(ctx, assetId, recipients, traceId, extra, references, splitAmount, splitCount, nil, common.Zero, u)
 }
 
 func SendTransactionWithUtxosAndChangeOutputs(ctx context.Context, assetId string, recipients []*TransactionRecipient, traceId string, extra []byte, references []string, splitAmount string, splitCount int, outputs []*Output, changeAmount common.Integer, u *SafeUser) (*SequencerTransactionRequest, error) {
-	splitAmt := common.NewIntegerFromString(splitAmount)
+	splitAmt, err := parseKernelAmount(splitAmount)
+	if err != nil {
+		return nil, fmt.Errorf("invalid split amount: %w", err)
+	}
 	if uuid.FromStringOrNil(assetId).String() == assetId {
 		assetId = crypto.Sha256Hash([]byte(assetId)).String()
 	}
@@ -203,12 +236,18 @@ func SendTransactionWithOutputs(ctx context.Context, assetId string, recipients 
 
 	var totalOutput common.Integer
 	for _, r := range recipients {
-		amt := common.NewIntegerFromString(r.Amount)
+		amt, err := recipientAmount(r)
+		if err != nil {
+			return nil, err
+		}
 		totalOutput = totalOutput.Add(amt)
 	}
 	var totalInput common.Integer
 	for _, in := range utxos {
-		amt := common.NewIntegerFromString(in.Amount)
+		amt, err := inputAmount(in)
+		if err != nil {
+			return nil, err
+		}
 		totalInput = totalInput.Add(amt)
 	}
 	if totalInput.Cmp(totalOutput) < 0 {
@@ -255,13 +294,16 @@ func sendTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output, re
 	// build the unsigned raw transaction
 	tx, err := BuildRawTransaction(ctx, asset, utxos, recipients, extra, references, traceId, u)
 	if err != nil {
-		return nil, fmt.Errorf("BuildRawTransaction(%s) => %v", asset, err)
+		return nil, fmt.Errorf("BuildRawTransaction(%s) => %w", asset, err)
 	}
 	ver := tx.AsVersioned()
 	// verify the raw transaction, the same trace id may have been signed already
 	str, err := verifyRawTransactionBySequencer(ctx, traceId, ver, u)
-	if err != nil || str.State != "unspent" {
-		return str, fmt.Errorf("verifyRawTransactionBySequencer(%s) => %v", traceId, err)
+	if err != nil {
+		return nil, fmt.Errorf("verifyRawTransactionBySequencer(%s): %w", traceId, err)
+	}
+	if str.State != "unspent" {
+		return str, fmt.Errorf("transaction %s has state %q", traceId, str.State)
 	}
 
 	// sign the raw transaction with user private spend key
@@ -270,33 +312,38 @@ func sendTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output, re
 	}
 	ver, err = signRawTransaction(ver, str.Views, u.SpendPrivateKey, u.IsSpendPrivateSum)
 	if err != nil {
-		return nil, fmt.Errorf("signRawTransaction(%v) => %v", ver, err)
+		return nil, fmt.Errorf("signRawTransaction(%s): %w", traceId, err)
 	}
 
 	// send the raw transaction to the sequencer api
-	result, err := sendRawTransactionToSequencer(ctx, traceId, ver, u)
+	results, err := submitSignedTransactions(ctx, []*KernelTransactionRequestCreateRequest{{
+		RequestID: traceId, Raw: hex.EncodeToString(ver.Marshal()),
+	}}, u)
 	if err != nil {
-		return nil, fmt.Errorf("sendRawTransactionToSequencer(%s) => %v", traceId, err)
+		return nil, fmt.Errorf("submit transaction %s: %w", traceId, err)
 	}
-	if hex.EncodeToString(ver.Marshal()) != result.RawTransaction {
-		panic(str.RawTransaction)
-	}
-	return result, nil
+	return results[0], nil
 }
 
 func BuildRawTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output, recipients []*TransactionRecipient, extra []byte, references []string, traceId string, u *SafeUser) (*common.Transaction, error) {
 	tx := common.NewTransactionV5(asset)
 	for _, in := range utxos {
+		if in == nil {
+			return nil, errors.New("nil transaction input")
+		}
 		h, err := crypto.HashFromString(in.TransactionHash)
 		if err != nil {
-			panic(in.TransactionHash)
+			return nil, fmt.Errorf("invalid input transaction hash: %w", err)
+		}
+		if in.OutputIndex > common.InputIndexLimit {
+			return nil, fmt.Errorf("invalid input index %d", in.OutputIndex)
 		}
 		tx.AddInput(h, in.OutputIndex)
 	}
 	for _, r := range references {
 		rh, err := crypto.HashFromString(r)
 		if err != nil {
-			panic(r)
+			return nil, fmt.Errorf("invalid reference: %w", err)
 		}
 		tx.References = append(tx.References, rh)
 	}
@@ -306,13 +353,14 @@ func BuildRawTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output
 		return nil, err
 	}
 	for i, r := range recipients {
-		if r.Destination == "" && r.MixAddress == nil {
-			panic(r)
+		amount, err := recipientAmount(r)
+		if err != nil {
+			return nil, err
 		}
 		if r.Destination != "" {
 			tx.Outputs = append(tx.Outputs, &common.Output{
 				Type:   common.OutputTypeWithdrawalSubmit,
-				Amount: common.NewIntegerFromString(r.Amount),
+				Amount: amount,
 				Withdrawal: &common.WithdrawalData{
 					Address: r.Destination,
 					Tag:     r.Tag,
@@ -321,16 +369,15 @@ func BuildRawTransaction(ctx context.Context, asset crypto.Hash, utxos []*Output
 			continue
 		}
 
-		g := gkm[i]
-		mask, err := crypto.KeyFromString(g.Mask)
+		keys, mask, err := gkm[i].outputKeys(len(r.MixAddress.uuidMembers) + len(r.MixAddress.xinMembers))
 		if err != nil {
-			panic(g.Mask)
+			return nil, fmt.Errorf("recipient %d: %w", i, err)
 		}
 		tx.Outputs = append(tx.Outputs, &common.Output{
 			Type:   common.OutputTypeScript,
-			Amount: common.NewIntegerFromString(r.Amount),
+			Amount: amount,
 			Script: common.NewThresholdScript(r.MixAddress.Threshold),
-			Keys:   g.KeysSlice(),
+			Keys:   keys,
 			Mask:   mask,
 		})
 	}
@@ -385,8 +432,11 @@ func verifyRawTransactionBySequencer(ctx context.Context, traceId string, ver *c
 		return nil, err
 	}
 
-	if len(verified) != 1 {
+	if len(verified) != 1 || verified[0] == nil {
 		return nil, errors.New("invalid response size")
+	}
+	if verified[0].RequestID != traceId {
+		return nil, fmt.Errorf("unexpected verification request ID %q", verified[0].RequestID)
 	}
 	return verified[0], nil
 }
@@ -460,25 +510,41 @@ func SendRawTransaction(ctx context.Context, requests []*KernelTransactionReques
 	return resp.Data, nil
 }
 
-func sendRawTransactionToSequencer(ctx context.Context, traceId string, ver *common.VersionedTransaction, u *SafeUser) (*SequencerTransactionRequest, error) {
-	requests := []*KernelTransactionRequestCreateRequest{{
-		RequestID: traceId,
-		Raw:       hex.EncodeToString(ver.Marshal()),
-	}}
-	txs, err := SendRawTransaction(ctx, requests, u)
+func submitSignedTransactions(ctx context.Context, requests []*KernelTransactionRequestCreateRequest, u *SafeUser) ([]*SequencerTransactionRequest, error) {
+	results, err := SendRawTransaction(ctx, requests, u)
 	if err != nil {
 		return nil, err
 	}
-	if len(txs) != 1 {
-		return nil, errors.New("invalid response size")
+	if len(results) != len(requests) {
+		return nil, fmt.Errorf("received %d submission results for %d requests", len(results), len(requests))
 	}
-	return txs[0], nil
+	pending := make(map[string]string, len(requests))
+	for _, req := range requests {
+		pending[req.RequestID] = req.Raw
+	}
+	for _, result := range results {
+		if result == nil {
+			return nil, errors.New("null submission response")
+		}
+		raw, ok := pending[result.RequestID]
+		if !ok {
+			return nil, fmt.Errorf("unexpected submission request ID %q", result.RequestID)
+		}
+		if raw != result.RawTransaction {
+			return nil, fmt.Errorf("sequencer returned a different raw transaction for %s", result.RequestID)
+		}
+		delete(pending, result.RequestID)
+	}
+	return results, nil
 }
 
 func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, recipients []*TransactionRecipient, u *SafeUser) ([]*Output, common.Integer, error) {
 	var totalOutput common.Integer
 	for _, r := range recipients {
-		amt := common.NewIntegerFromString(r.Amount)
+		amt, err := recipientAmount(r)
+		if err != nil {
+			return nil, common.Zero, err
+		}
 		totalOutput = totalOutput.Add(amt)
 	}
 
@@ -497,7 +563,10 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 
 	var totalInput common.Integer
 	for i, o := range unspentOutputs {
-		amt := common.NewIntegerFromString(o.Amount)
+		amt, err := inputAmount(o)
+		if err != nil {
+			return nil, common.Zero, err
+		}
 		totalInput = totalInput.Add(amt)
 		if totalInput.Cmp(totalOutput) < 0 {
 			continue
@@ -513,14 +582,20 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 
 func RequestGhostRecipientsWithTraceId(ctx context.Context, recipients []*TransactionRecipient, traceId string, u *SafeUser) (map[int]*GhostKeys, error) {
 	traceHash := crypto.Blake3Hash([]byte(traceId))
+	if u == nil {
+		return nil, errors.New("missing transaction user")
+	}
 	privSpend, err := crypto.KeyFromString(u.SpendPrivateKey)
 	if err != nil {
-		panic(err)
+		return nil, errors.New("invalid spend private key")
 	}
 	gkm := make(map[int]*GhostKeys, len(recipients))
 	var uuidGkrs []*GhostKeyRequest
 	for i, r := range recipients {
-		if r.MixAddress == nil {
+		if r == nil || (r.Destination == "" && r.MixAddress == nil) {
+			return nil, fmt.Errorf("missing address for recipient %d", i)
+		}
+		if r.Destination != "" {
 			continue
 		}
 		ma := r.MixAddress
@@ -551,7 +626,13 @@ func RequestGhostRecipientsWithTraceId(ctx context.Context, recipients []*Transa
 		if err != nil {
 			return nil, err
 		}
+		if len(uuidGks) != len(uuidGkrs) {
+			return nil, fmt.Errorf("received %d ghost key sets for %d outputs", len(uuidGks), len(uuidGkrs))
+		}
 		for i, g := range uuidGks {
+			if g == nil {
+				return nil, fmt.Errorf("missing ghost keys for output %d", uuidGkrs[i].Index)
+			}
 			index := uuidGkrs[i].Index
 			gkm[int(index)] = g
 		}

@@ -103,33 +103,32 @@ func CreateMultisigRawTx(ctx context.Context, asset crypto.Hash, senders, receiv
 		return "", err
 	}
 
-	var receiverKeys []*crypto.Key
-	for _, key := range ghostKeys[0].Keys {
-		k, _ := crypto.KeyFromString(key)
-		receiverKeys = append(receiverKeys, &k)
+	if len(ghostKeys) != 2 {
+		return "", errors.New("expected two sets of multisig ghost keys")
 	}
-	receiverMask, _ := crypto.KeyFromString(ghostKeys[0].Mask)
-	var changeKeys []*crypto.Key
-	for _, key := range ghostKeys[1].Keys {
-		k, _ := crypto.KeyFromString(key)
-		changeKeys = append(changeKeys, &k)
+	receiverKeys, receiverMask, err := ghostKeys[0].outputKeys(len(receivers))
+	if err != nil {
+		return "", err
 	}
-	changeMask, _ := crypto.KeyFromString(ghostKeys[1].Mask)
+	changeKeys, changeMask, err := ghostKeys[1].outputKeys(len(senders))
+	if err != nil {
+		return "", err
+	}
 
 	var total common.Integer
 	tx := common.NewTransactionV5(asset)
 	for _, in := range inputs {
+		if in == nil || in.Index > common.InputIndexLimit || in.Amount.Sign() <= 0 {
+			return "", errors.New("invalid multisig input")
+		}
 		tx.AddInput(in.Hash, in.Index)
 		total = total.Add(in.Amount)
 	}
+	if amount.Sign() <= 0 {
+		return "", errors.New("invalid multisig amount")
+	}
 	if total.Cmp(amount) < 0 {
 		return "", errors.New("insufficient funds")
-	}
-	if !receiverMask.CheckPublicKey() {
-		return "", errors.New("invalid receiver mask")
-	}
-	if !changeMask.CheckPublicKey() {
-		return "", errors.New("invalid change mask")
 	}
 	output := &common.Output{
 		Type:   common.OutputTypeScript,

@@ -4,14 +4,17 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetFiats(t *testing.T) {
 	requireLiveAPI(t)
 	configureLiveAPIKey(t)
-	assert := assert.New(t)
 	a, err := Fiats(context.Background(), globalUser)
-	assert.Nil(err)
-	println(len(a))
+	require.NoError(t, err)
+	require.NotEmpty(t, a)
+	for _, fiat := range a {
+		require.NotNil(t, fiat)
+		require.NotEmpty(t, fiat.Code)
+	}
 }

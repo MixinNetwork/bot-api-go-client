@@ -181,6 +181,10 @@ func TestComputerDeployExternalAssetResponses(t *testing.T) {
 		{"invalid JSON", 200, "{", 10002, ""},
 		{"multiple success documents", 200, `{} {"error":"failed"}`, 10002, ""},
 		{"empty success", 204, "", 0, ""},
+		{"null success", 200, " null\n", 0, ""},
+		{"array success", 200, `["asset"]`, 0, ""},
+		{"scalar success", 200, `true`, 0, ""},
+		{"trailing data after null", 200, `null {}`, 10002, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockComputerResponse(t, tc.status, tc.body)
@@ -215,12 +219,13 @@ func TestComputerRequestHonorsContext(t *testing.T) {
 
 func TestComputerResponseErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		wantCode   int
+		name, body           string
+		wantCode, wantStatus int
 	}{
-		{"null object", "null", 10002},
-		{"bad JSON", "{", 10002},
-		{"legacy API error", `{"error":{"code":123,"description":"bad"}}`, 123},
+		{"null object", "null", 10002, http.StatusAccepted},
+		{"bad JSON", "{", 10002, http.StatusAccepted},
+		{"legacy API error without status", `{"error":{"code":123,"description":"bad"}}`, 123, http.StatusOK},
+		{"legacy API error with status", `{"error":{"status":503,"code":7000,"description":"busy"}}`, 7000, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockComputerResponse(t, http.StatusOK, tc.body)
@@ -228,6 +233,7 @@ func TestComputerResponseErrors(t *testing.T) {
 			var e Error
 			require.ErrorAs(t, err, &e)
 			require.Equal(t, tc.wantCode, e.Code)
+			require.Equal(t, tc.wantStatus, e.Status)
 			require.Nil(t, info)
 		})
 	}
@@ -236,25 +242,26 @@ func TestComputerResponseErrors(t *testing.T) {
 func TestComputerLookupErrorStatus(t *testing.T) {
 	const nested = `{"error":{"status":202,"code":404,"description":"unknown asset"}}`
 	for _, tc := range []struct {
-		name    string
-		status  int
-		missing bool
+		name, body                   string
+		status, wantStatus, wantCode int
 	}{
-		{"legacy missing lookup", 200, true},
-		{"upstream HTTP rejection", 400, false},
+		{"legacy missing lookup", nested, 200, 0, 0},
+		{"legacy missing lookup with a 4xx status", `{"error":{"status":400,"code":404}}`, 200, 0, 0},
+		{"legacy error with a 404 status", `{"error":{"status":404,"code":123,"description":"unknown asset"}}`, 200, 404, 123},
+		{"upstream HTTP rejection", nested, 400, 400, 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mockComputerResponse(t, tc.status, nested)
+			mockComputerResponse(t, tc.status, tc.body)
 			call, err := GetComputerSystemCall(t.Context(), "id")
 			require.Nil(t, call)
-			if tc.missing {
+			if tc.wantCode == 0 {
 				require.NoError(t, err)
 				return
 			}
 			var e Error
 			require.ErrorAs(t, err, &e)
-			require.Equal(t, tc.status, e.Status)
-			require.Equal(t, 404, e.Code)
+			require.Equal(t, tc.wantCode, e.Code)
+			require.Equal(t, tc.wantStatus, e.Status)
 			require.Equal(t, "unknown asset", e.Description)
 		})
 	}

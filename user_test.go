@@ -5,23 +5,20 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
-	"fmt"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateUserSimple(t *testing.T) {
 	requireLiveAPI(t)
 	configureLiveAPIKey(t)
-	assert := assert.New(t)
-	pub, private, err := ed25519.GenerateKey(rand.Reader)
-	assert.Nil(err)
-	sessionPrivateKey := hex.EncodeToString(private.Seed())
-	fmt.Println(sessionPrivateKey)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
 	sessionSecret := base64.RawURLEncoding.EncodeToString(pub[:])
 	u, err := CreateUserSimple(context.Background(), sessionSecret, "abccc")
-	assert.Nil(err)
-	fmt.Println(u)
+	require.NoError(t, err)
+	require.NotNil(t, u)
+	require.NotEmpty(t, u.UserId)
+	require.Equal(t, "abccc", u.FullName)
 }

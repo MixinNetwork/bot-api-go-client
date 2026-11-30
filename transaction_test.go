@@ -3,8 +3,9 @@ package bot
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/crypto"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,71 +119,177 @@ func TestSendTransactionUntilSufficientStopsWaiting(t *testing.T) {
 	})
 }
 
-type BotTest struct {
-	Pin        string `json:"pin"`
-	ClientID   string `json:"client_id"`
-	SessionID  string `json:"session_id"`
-	PinToken   string `json:"pin_token"`
-	PrivateKey string `json:"private_key"`
-}
-
 func TestTIPTransaction(t *testing.T) {
-	requireLiveAPI(t)
-	assert := assert.New(t)
-	ctx := context.Background()
-
-	var bot BotTest
-	err := json.Unmarshal([]byte(botData), &bot)
-	assert.Nil(err)
-	if bot.Pin == "" || bot.SessionID == "" || bot.PrivateKey == "" {
-		t.Skip("live TIP credentials are not configured")
-	}
-	su := &SafeUser{
-		UserId:            bot.ClientID,
-		SessionId:         bot.SessionID,
-		SessionPrivateKey: bot.PrivateKey,
-		SpendPrivateKey:   bot.Pin[:64],
-	}
-
-	me, err := RequestUserMe(ctx, su)
-	assert.Nil(err)
-	assert.NotNil(me)
-	log.Printf("%#v", me)
-
-	um, err := VerifyPINTip(ctx, su)
-	assert.Nil(err)
-	assert.NotNil(um)
-
-	members := HashMembers([]string{bot.ClientID})
-	asset := "f3bed3e0f6738938c8988eb8853c5647baa263901deb217ee53586d5de831f3b" // candy
-	outputs, err := ListUnspentOutputs(ctx, members, 1, asset, su)
-	assert.Nil(err)
-	assert.Len(outputs, 1)
-
-	ma := NewUUIDMixAddress([]string{"e9e5b807-fa8b-455a-8dfa-b189d28310ff"}, 1)
-	tr := &TransactionRecipient{MixAddress: ma, Amount: "0.013"}
-	trace := UuidNewV4().String()
-	log.Println("trace:", trace)
-	tx, err := SendTransaction(ctx, asset, []*TransactionRecipient{tr}, trace, []byte("test-memo"), nil, su)
-	assert.Nil(err)
-	assert.NotNil(tx)
-
-	/*
-	 user, err := RegisterSafe(ctx, bot.ClientID, bot.Pin[64:], bot.Pin[:64], bot.ClientID, bot.SessionID, bot.PrivateKey, bot.Pin, bot.PinToken)
-	 assert.Nil(err)
-	 assert.NotNil(user)
-
-	 me, err = RequestUserMe(ctx, su)
-	 assert.Nil(err)
-	 assert.NotNil(me)
-	 log.Printf("%#v", me)
-	*/
+	user, _ := newTestSafeUser(t.Name())
+	_, server := newTestSafeUser("TIP test server")
+	user.ServerPublicKey = hex.EncodeToString(server.Public().(ed25519.PublicKey))
+	user.SpendPrivateKey = user.SessionPrivateKey
+	hash := crypto.Sha256Hash([]byte("TIP input")).String()
+	mockTransactionAPI(t, []*Output{{TransactionHash: hash, Amount: "1"}})
+	interceptTestRequests(t, func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/safe/me":
+			require.Equal(t, "GET", r.Method)
+		case "/pin/verify":
+			require.Equal(t, "POST", r.Method)
+			var body struct {
+				PIN       string `json:"pin_base64"`
+				Timestamp int64  `json:"timestamp"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.NotEmpty(t, body.PIN)
+			require.Positive(t, body.Timestamp)
+		default:
+			return nil
+		}
+		return jsonTestResponse(t, map[string]any{"data": map[string]string{"user_id": user.UserId}})
+	})
+	me, err := RequestUserMe(t.Context(), user)
+	require.NoError(t, err)
+	require.Equal(t, user.UserId, me.UserId)
+	verified, err := VerifyPINTip(t.Context(), user)
+	require.NoError(t, err)
+	require.Equal(t, me.UserId, verified.UserId)
+	inputs, err := ListUnspentOutputs(t.Context(), HashMembers([]string{me.UserId}), 1, BTC, user)
+	require.NoError(t, err)
+	require.Len(t, inputs, 1)
+	result, err := SendTransferTransactionWithOutputs(t.Context(), BTC, user.UserId, "0.013", inputs, "tip-trace", []byte("test-memo"), user)
+	require.NoError(t, err)
+	tx := decodeTestTransaction(t, result.RawTransaction)
+	require.Equal(t, []byte("test-memo"), tx.Extra)
+	require.Len(t, tx.Outputs, 2)
+	require.Equal(t, common.NewIntegerFromString("0.013"), tx.Outputs[0].Amount)
+	require.Equal(t, common.NewIntegerFromString("0.987"), tx.Outputs[1].Amount)
 }
 
-const botData = `{
-  "pin": "",
-  "client_id": "8291d1bb-440c-4557-b69f-91dda17876d1",
-  "session_id": "",
-  "pin_token": "",
-  "private_key": ""
-}`
+func TestBuildRawTransactionInvalidData(t *testing.T) {
+	user, _ := newTestSafeUser(t.Name())
+	user.SpendPrivateKey = user.SessionPrivateKey
+	recipient := &TransactionRecipient{MixAddress: NewUUIDMixAddress([]string{user.UserId}, 1), Amount: "1"}
+	key := crypto.NewKeyFromSeed(bytes.Repeat([]byte{1}, 64)).Public().String()
+	for _, tc := range []struct {
+		name     string
+		response []*GhostKeys
+		want     string
+	}{
+		{"missing set", nil, "ghost key sets"},
+		{"extra set", []*GhostKeys{{}, {}}, "ghost key sets"},
+		{"null set", []*GhostKeys{nil}, "missing ghost keys"},
+		{"wrong number of keys", []*GhostKeys{{Mask: key}}, "expected 1 ghost keys"},
+		{"invalid mask", []*GhostKeys{{Mask: "bad", Keys: []string{key}}}, "invalid ghost mask"},
+		{"invalid key", []*GhostKeys{{Mask: key, Keys: []string{"bad"}}}, "invalid ghost key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			interceptTestRequests(t, func(r *http.Request) *http.Response {
+				require.Equal(t, "/safe/keys", r.URL.Path)
+				return jsonTestResponse(t, map[string]any{"data": tc.response})
+			})
+			tx, err := BuildRawTransaction(t.Context(), common.BitcoinAssetId, nil, []*TransactionRecipient{recipient}, nil, nil, "trace", user)
+			require.Nil(t, tx)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+	for _, tc := range []struct {
+		name      string
+		outputs   []*Output
+		refs      []string
+		recipient *TransactionRecipient
+	}{
+		{"nil input", []*Output{nil}, nil, recipient},
+		{"bad hash", []*Output{{TransactionHash: "bad"}}, nil, recipient},
+		{"bad reference", nil, []string{"bad"}, recipient},
+		{"nil recipient", nil, nil, nil},
+		{"missing destination", nil, nil, &TransactionRecipient{Amount: "1"}},
+		{"invalid amount", nil, nil, &TransactionRecipient{Destination: "destination", Amount: "wrong"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := BuildRawTransaction(t.Context(), common.BitcoinAssetId, tc.outputs, []*TransactionRecipient{tc.recipient}, nil, tc.refs, "trace", user)
+			require.Error(t, err)
+			require.Nil(t, tx)
+		})
+	}
+}
+
+func TestSendTransactionSequencerFailures(t *testing.T) {
+	user, _ := newTestSafeUser(t.Name())
+	user.SpendPrivateKey = user.SessionPrivateKey
+	for _, tc := range []struct {
+		name, path string
+		reply      any
+		want       string
+	}{
+		{"verification rejected", "/safe/transaction/requests", map[string]any{"error": Error{Code: 403}}, "403"},
+		{"null verification", "/safe/transaction/requests", map[string]any{"data": []any{nil}}, "response"},
+		{"spent", "/safe/transaction/requests", map[string]any{"data": []any{map[string]string{"request_id": "trace", "state": "spent"}}}, "spent"},
+		{"unknown verification ID", "/safe/transaction/requests", map[string]any{"data": []any{map[string]string{"request_id": "other", "state": "unspent"}}}, "verification request ID"},
+		{"unknown submission ID", "/safe/transactions", map[string]any{"data": []any{map[string]string{"request_id": "other"}}}, "submission request ID"},
+		{"null submission", "/safe/transactions", map[string]any{"data": []any{nil}}, "response"},
+		{"different signed bytes", "/safe/transactions", map[string]any{"data": []any{map[string]string{"request_id": "trace", "raw_transaction": "different"}}}, "different raw transaction"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockTransactionAPI(t, nil)
+			interceptTestRequests(t, func(r *http.Request) *http.Response {
+				if r.URL.Path == tc.path {
+					return jsonTestResponse(t, tc.reply)
+				}
+				if tc.path == "/safe/transaction/requests" && r.URL.Path == "/safe/transactions" {
+					t.Fatal("submitted after failed verification")
+				}
+				return nil
+			})
+			input := &Output{TransactionHash: crypto.Sha256Hash([]byte("input")).String(), Amount: "1"}
+			got, err := SendTransactionWithOutputs(t.Context(), BTC, []*TransactionRecipient{{Destination: "address", Amount: "1"}}, []*Output{input}, "trace", nil, nil, user)
+			require.ErrorContains(t, err, tc.want)
+			if tc.name == "spent" {
+				require.NotNil(t, got)
+				require.Equal(t, "spent", got.State)
+			} else {
+				require.Nil(t, got)
+			}
+			if tc.name == "verification rejected" {
+				var rejection Error
+				require.ErrorAs(t, err, &rejection)
+				require.Equal(t, 403, rejection.Code)
+			}
+		})
+	}
+}
+
+func TestSplitTransactionChange(t *testing.T) {
+	user, _ := newTestSafeUser(t.Name())
+	user.SpendPrivateKey = user.SessionPrivateKey
+	utxo := &Output{TransactionHash: crypto.Sha256Hash([]byte("split change")).String(), Amount: "5.5"}
+	for _, tc := range []struct {
+		name  string
+		split string
+		count int
+		want  []string
+	}{
+		{"split to limit", "1", 2, []string{"1", "3.5"}},
+		{"last fractional output", "2", 4, []string{"2", "2", "0.5"}},
+		{"smaller than split", "6", 2, []string{"4.5"}},
+		{"bad split amount", "invalid", 2, nil},
+		{"odd count", "1", 3, nil},
+		{"too many outputs", "1", 256, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockTransactionAPI(t, []*Output{utxo})
+			recipient := &TransactionRecipient{Destination: "address", Amount: "1"}
+			got, err := SendTransactionWithChangeOutputs(t.Context(), BTC, []*TransactionRecipient{recipient}, "trace", nil, nil, tc.split, tc.count, user)
+			if tc.want == nil {
+				require.Error(t, err)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			tx := decodeTestTransaction(t, got.RawTransaction)
+			require.Len(t, tx.Outputs, len(tc.want)+1)
+			require.Equal(t, "address", tx.Outputs[0].Withdrawal.Address)
+			for i, amount := range tc.want {
+				out := tx.Outputs[i+1]
+				require.Equal(t, common.OutputTypeScript, int(out.Type))
+				require.Equal(t, common.NewIntegerFromString(amount), out.Amount)
+			}
+		})
+	}
+}

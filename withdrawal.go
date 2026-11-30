@@ -21,24 +21,33 @@ func SendWithdrawal(ctx context.Context, assetId, destination, tag, amount, trac
 	if err != nil {
 		return nil, err
 	}
-	chain := asset
-	if asset.ChainID != asset.AssetID {
-		chain, err = ReadAsset(ctx, asset.ChainID, u)
-		if err != nil {
-			return nil, err
-		}
+	if asset == nil {
+		return nil, fmt.Errorf("missing withdrawal asset %s", assetId)
 	}
 
 	fees, err := ReadAssetFee(ctx, assetId, destination, u)
 	if err != nil {
 		return nil, err
 	}
+	preferred, alternate := asset.ChainID, assetId
+	if preferAssetFeeOverChainFee {
+		preferred, alternate = alternate, preferred
+	}
 	var fee *AssetFee
-	for _, f := range fees {
-		fee = f
-		if preferAssetFeeOverChainFee && f.AssetID != chain.AssetID {
+	for _, quote := range fees {
+		if quote == nil || quote.AssetID == "" {
+			continue
+		}
+		if quote.AssetID == preferred {
+			fee = quote
 			break
 		}
+		if fee == nil || (fee.AssetID != alternate && quote.AssetID == alternate) {
+			fee = quote
+		}
+	}
+	if fee == nil {
+		return nil, fmt.Errorf("no withdrawal fee available for %s", assetId)
 	}
 
 	return withdrawalTransaction(ctx, traceId, MixinFeeUserId, fee.AssetID, fee.Amount, assetId, destination, tag, memo, amount, nil, nil, u)
@@ -87,8 +96,10 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		Destination: destination,
 		Tag:         tag,
 	}}
-	totalOutput := common.NewIntegerFromString(amount)
-	var err error
+	totalOutput, err := recipientAmount(recipients[0])
+	if err != nil {
+		return nil, err
+	}
 	if len(utxos) < 1 {
 		utxos, err = ListOutputs(ctx, membersHash, 1, assetId, OutputStateUnspent, 0, 250, u)
 		if err != nil {
@@ -96,24 +107,10 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		}
 	}
 
-	filteredUtxos := make(map[string]bool)
-	var unspentOutputs []*Output
-	var totalInput common.Integer
-	for _, o := range utxos {
-		amt := common.NewIntegerFromString(o.Amount)
-		totalInput = totalInput.Add(amt)
-		filteredUtxos[o.OutputID] = true
-		unspentOutputs = append(unspentOutputs, o)
-		if totalInput.Cmp(totalOutput) >= 0 {
-			break
-		}
-	}
-	if totalInput.Cmp(totalOutput) < 0 {
-		return nil, &UtxoInsufficientError{
-			TotalInput:  totalInput,
-			TotalOutput: totalOutput,
-			OutputSize:  len(utxos),
-		}
+	seen := make(map[withdrawalOutpoint]bool)
+	unspentOutputs, totalInput, err := selectWithdrawalInputs(utxos, totalOutput, seen)
+	if err != nil {
+		return nil, err
 	}
 	change := totalInput.Sub(totalOutput)
 
@@ -129,7 +126,6 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		MixAddress: NewUUIDMixAddress([]string{feeReceiverId}, 1),
 	}}
 
-	var feeChange common.Integer
 	if len(feeUtxos) < 1 {
 		feeUtxos, err = ListOutputs(ctx, membersHash, 1, feeAssetId, OutputStateUnspent, 0, 250, u)
 		if err != nil {
@@ -137,29 +133,15 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		}
 	}
 
-	totalFeeOutput := common.NewIntegerFromString(feeAmount)
-	var unspentFeeOutputs []*Output
-	var totalFeeInput common.Integer
-	for _, o := range feeUtxos {
-		if filteredUtxos[o.OutputID] {
-			continue
-		}
-		amt := common.NewIntegerFromString(o.Amount)
-		totalFeeInput = totalFeeInput.Add(amt)
-		unspentFeeOutputs = append(unspentFeeOutputs, o)
-		if totalFeeInput.Cmp(totalFeeOutput) >= 0 {
-			break
-		}
+	totalFeeOutput, err := recipientAmount(feeRecipients[0])
+	if err != nil {
+		return nil, err
 	}
-
-	if totalFeeInput.Cmp(totalFeeOutput) < 0 {
-		return nil, &UtxoInsufficientError{
-			TotalInput:  totalFeeInput,
-			TotalOutput: totalFeeOutput,
-			OutputSize:  len(feeUtxos),
-		}
+	unspentFeeOutputs, totalFeeInput, err := selectWithdrawalInputs(feeUtxos, totalFeeOutput, seen)
+	if err != nil {
+		return nil, err
 	}
-	feeChange = totalFeeInput.Sub(totalFeeOutput)
+	feeChange := totalFeeInput.Sub(totalFeeOutput)
 
 	if feeChange.Sign() > 0 {
 		feeRecipients = append(feeRecipients, &TransactionRecipient{
@@ -190,12 +172,16 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 		return nil, err
 	} else if len(requests) != 2 {
 		return nil, fmt.Errorf("invalid requests count %d", len(requests))
-	} else if requests[0].State != "unspent" {
-		return nil, fmt.Errorf("invalid transaction state %s", requests[0].State)
 	}
 	var str *SequencerTransactionRequest
 	var feeStr *SequencerTransactionRequest
 	for _, r := range requests {
+		if r == nil {
+			return nil, fmt.Errorf("missing verified withdrawal request")
+		}
+		if r.State != "unspent" {
+			return nil, fmt.Errorf("invalid transaction state %s for %s", r.State, r.RequestID)
+		}
 		switch r.RequestID {
 		case traceId:
 			str = r
@@ -221,7 +207,7 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 	if err != nil {
 		return nil, fmt.Errorf("signFeeRawTransaction(%s): %w", feeAsset, err)
 	}
-	results, err := SendRawTransaction(ctx, []*KernelTransactionRequestCreateRequest{{
+	results, err := submitSignedTransactions(ctx, []*KernelTransactionRequestCreateRequest{{
 		RequestID: traceId,
 		Raw:       hex.EncodeToString(ver.Marshal()),
 	}, {
@@ -234,22 +220,55 @@ func withdrawalTransaction(ctx context.Context, traceId, feeReceiverId string, f
 	return results, nil
 }
 
-func sameAssetWithdrawalInputs(utxos, feeUtxos []*Output) ([]*Output, error) {
-	type outpoint struct {
-		hash  crypto.Hash
-		index uint
+type withdrawalOutpoint struct {
+	hash  crypto.Hash
+	index uint
+}
+
+func withdrawalInputID(out *Output) (withdrawalOutpoint, error) {
+	if out == nil {
+		return withdrawalOutpoint{}, fmt.Errorf("nil withdrawal input")
 	}
-	seen := make(map[outpoint]bool)
+	hash, err := crypto.HashFromString(out.TransactionHash)
+	if err != nil {
+		return withdrawalOutpoint{}, fmt.Errorf("invalid withdrawal input transaction hash: %w", err)
+	}
+	return withdrawalOutpoint{hash, out.OutputIndex}, nil
+}
+
+func selectWithdrawalInputs(outputs []*Output, required common.Integer, seen map[withdrawalOutpoint]bool) ([]*Output, common.Integer, error) {
+	var selected []*Output
+	var total common.Integer
+	for _, out := range outputs {
+		key, err := withdrawalInputID(out)
+		if err != nil {
+			return nil, total, err
+		}
+		if seen[key] {
+			continue
+		}
+		amount, err := inputAmount(out)
+		if err != nil {
+			return nil, total, err
+		}
+		seen[key] = true
+		selected = append(selected, out)
+		total = total.Add(amount)
+		if total.Cmp(required) >= 0 {
+			return selected, total, nil
+		}
+	}
+	return nil, total, &UtxoInsufficientError{TotalInput: total, TotalOutput: required, OutputSize: len(outputs)}
+}
+
+func sameAssetWithdrawalInputs(utxos, feeUtxos []*Output) ([]*Output, error) {
+	seen := make(map[withdrawalOutpoint]bool)
 	var inputs []*Output
 	for _, out := range slices.Concat(utxos, feeUtxos) {
-		if out == nil {
-			return nil, fmt.Errorf("nil withdrawal input")
-		}
-		hash, err := crypto.HashFromString(out.TransactionHash)
+		key, err := withdrawalInputID(out)
 		if err != nil {
-			return nil, fmt.Errorf("invalid withdrawal input transaction hash: %w", err)
+			return nil, err
 		}
-		key := outpoint{hash, out.OutputIndex}
 		if !seen[key] {
 			seen[key] = true
 			inputs = append(inputs, out)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadCollection(t *testing.T) {
@@ -19,7 +20,7 @@ func TestReadCollection(t *testing.T) {
 		t.Fatalf("ReadCollection failed: %v", err)
 	}
 
-	assert.NotNil(collection, "Collection should not be nil")
+	require.NotNil(t, collection, "Collection should not be nil")
 	assert.Equal(collectionHash, collection.CollectionHash, "Collection hash should match")
 	assert.NotEmpty(collection.Name, "Collection name should not be empty")
 
@@ -48,6 +49,7 @@ func TestReadCollectionItems(t *testing.T) {
 	// Verify first item structure
 	if len(items) > 0 {
 		firstItem := items[0]
+		require.NotNil(t, firstItem)
 		assert.NotEmpty(firstItem.InscriptionHash, "Inscription hash should not be empty")
 		assert.Equal(collectionHash, firstItem.CollectionHash, "Collection hash should match")
 
@@ -73,6 +75,7 @@ func TestReadInscription(t *testing.T) {
 	}
 
 	// Test with the first item's inscription hash
+	require.NotNil(t, items[0])
 	inscriptionHash := items[0].InscriptionHash
 
 	inscription, err := ReadInscription(ctx, inscriptionHash, nil)
@@ -80,7 +83,7 @@ func TestReadInscription(t *testing.T) {
 		t.Fatalf("ReadInscription failed: %v", err)
 	}
 
-	assert.NotNil(inscription, "Inscription should not be nil")
+	require.NotNil(t, inscription, "Inscription should not be nil")
 	assert.Equal(inscriptionHash, inscription.InscriptionHash, "Inscription hash should match")
 	assert.Equal(collectionHash, inscription.CollectionHash, "Collection hash should match")
 

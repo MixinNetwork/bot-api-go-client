@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,6 +77,8 @@ func configureLiveAPIKey(t *testing.T) {
 	if userID == "" || sessionID == "" || privateKey == "" {
 		t.Skip("MIXIN_USER_ID, MIXIN_SESSION_ID, and MIXIN_SESSION_PRIVATE_KEY are required")
 	}
+	old := globalUser
+	t.Cleanup(func() { globalUser = old })
 	WithAPIKey(userID, sessionID, privateKey)
 }
 
@@ -83,4 +86,29 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
+}
+
+// interceptTestRequests lets a test replace selected replies from a mock API.
+func interceptTestRequests(t *testing.T, reply func(*http.Request) *http.Response) {
+	t.Helper()
+	previous := httpClient
+	t.Cleanup(func() { httpClient = previous })
+	httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if response := reply(r); response != nil {
+			return response, nil
+		}
+		if previous.Transport == nil {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		return previous.Transport.RoundTrip(r)
+	})}
+}
+
+func jsonTestResponse(t *testing.T, body any) *http.Response {
+	t.Helper()
+	w := httptest.NewRecorder()
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		t.Fatal(err)
+	}
+	return w.Result()
 }

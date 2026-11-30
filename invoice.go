@@ -202,7 +202,10 @@ func NewMixinInvoiceFromString(s string) (*MixinInvoice, error) {
 		if err != nil {
 			return nil, err
 		}
-		e.Amount = common.NewIntegerFromString(string(b))
+		e.Amount, err = parseKernelAmount(string(b))
+		if err != nil {
+			return nil, fmt.Errorf("invalid invoice amount: %w", err)
+		}
 
 		e.Extra, err = dec.ReadBytes()
 		if err != nil {

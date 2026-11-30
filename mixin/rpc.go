@@ -12,26 +12,21 @@ import (
 	"github.com/MixinNetwork/mixin/crypto"
 )
 
-var httpClient *http.Client
+var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func CallRPC(node, method string, params []any) ([]byte, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
-	}
-
 	body, err := json.Marshal(map[string]any{
 		"method": method,
 		"params": params,
 	})
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
 	req, err := http.NewRequest("POST", node, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 
-	req.Close = true
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -40,18 +35,23 @@ func CallRPC(node, method string, params []any) ([]byte, error) {
 	defer resp.Body.Close()
 
 	var result struct {
-		Data  any `json:"data"`
-		Error any `json:"error"`
+		Data  json.RawMessage `json:"data"`
+		Error json.RawMessage `json:"error"`
 	}
 	err = json.NewDecoder(resp.Body).Decode(&result)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%s returned HTTP %d: %s", method, resp.StatusCode, result.Error)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if result.Error != nil {
-		return nil, fmt.Errorf("ERROR %s", result.Error)
+	if result.Error != nil && string(result.Error) != "null" {
+		return nil, fmt.Errorf("%s: %s", method, result.Error)
 	}
-
-	return json.Marshal(result.Data)
+	if result.Data == nil {
+		return nil, fmt.Errorf("%s returned no data field", method)
+	}
+	return result.Data, nil
 }
 
 type signerInput struct {
@@ -126,17 +126,27 @@ func SignTransaction(account common.Address, raw signerInput) (*common.SignedTra
 			return nil, fmt.Errorf("invalid output type %d", out.Type)
 		}
 
-		if out.Accounts != nil {
+		hasAccounts := len(out.Accounts) > 0
+		hasKeys := len(out.Keys) > 0
+		switch {
+		case hasAccounts && hasKeys:
+			return nil, fmt.Errorf("output specifies both accounts and keys")
+		case hasAccounts:
 			tx.AddRandomScriptOutput(out.Accounts, out.Script, out.Amount)
-		}
-		if out.Keys != nil {
+		case hasKeys:
+			script := out.Script
+			if len(script) == 0 {
+				script = common.NewThresholdScript(1)
+			}
 			tx.Outputs = append(tx.Outputs, &common.Output{
 				Type:   common.OutputTypeScript,
 				Amount: out.Amount,
 				Keys:   out.Keys,
-				Script: common.NewThresholdScript(1),
+				Script: script,
 				Mask:   out.Mask,
 			})
+		default:
+			return nil, fmt.Errorf("output needs accounts or keys")
 		}
 	}
 
@@ -182,6 +192,10 @@ func SendRawTransaction(node, raw string) (string, error) {
 	err = json.Unmarshal(data, &resp)
 	if err != nil {
 		return "", err
+	}
+	hash, err := crypto.HashFromString(resp.Hash)
+	if err != nil || !hash.HasValue() {
+		return "", fmt.Errorf("sendrawtransaction returned an invalid hash")
 	}
 	return resp.Hash, nil
 }

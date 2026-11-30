@@ -122,21 +122,24 @@ func computerResponseError(status int, detail json.RawMessage) Error {
 	return apiErr
 }
 
-func readComputerResponse(ctx context.Context, method, path string, body []byte, dst any) error {
+func readComputerResponse(ctx context.Context, method, path string, body []byte, dst any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, computerUri+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := computerClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
-		return ServerError(ctx, err)
+		return 0, ServerError(ctx, err)
 	}
 	defer resp.Body.Close()
+	return resp.StatusCode, decodeComputerResponse(ctx, resp, dst)
+}
 
+func decodeComputerResponse(ctx context.Context, resp *http.Response, dst any) error {
 	var envelope struct {
 		Error *json.RawMessage `json:"error"`
 	}
@@ -167,7 +170,9 @@ func readComputerResponse(ctx context.Context, method, path string, body []byte,
 				return fmt.Errorf("computer request returned an error: %s", *envelope.Error)
 			}
 			if legacy.Code != 0 {
-				legacy.Status = resp.StatusCode
+				if legacy.Status == 0 {
+					legacy.Status = resp.StatusCode
+				}
 				return legacy
 			}
 		}
@@ -176,7 +181,7 @@ func readComputerResponse(ctx context.Context, method, path string, body []byte,
 		}
 	}
 	if dst == nil {
-		if len(data) == 0 {
+		if len(data) == 0 || json.Valid(data) {
 			return nil
 		}
 		return BadDataError(ctx)
@@ -187,15 +192,19 @@ func readComputerResponse(ctx context.Context, method, path string, body []byte,
 	return nil
 }
 
-func computerNotFound(err error) bool {
+func computerNotFound(status int, err error) bool {
 	var e Error
-	return errors.As(err, &e) && (e.Status == http.StatusNotFound ||
-		(e.Status >= 200 && e.Status < 300 && e.Code == http.StatusNotFound))
+	return status == http.StatusNotFound ||
+		(status >= 200 && status < 300 && errors.As(err, &e) && e.Code == http.StatusNotFound)
 }
 
-func getComputerObject[T any](ctx context.Context, method, path string, body []byte) (*T, error) {
+func getComputerObject[T any](ctx context.Context, method, path string, body []byte, allowNotFound bool) (*T, error) {
 	var result *T
-	if err := readComputerResponse(ctx, method, path, body, &result); err != nil {
+	status, err := readComputerResponse(ctx, method, path, body, &result)
+	if err != nil {
+		if allowNotFound && computerNotFound(status, err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if result == nil {
@@ -205,15 +214,11 @@ func getComputerObject[T any](ctx context.Context, method, path string, body []b
 }
 
 func GetComputerInfo(ctx context.Context) (*ComputerInfoResponse, error) {
-	return getComputerObject[ComputerInfoResponse](ctx, "GET", "/", nil)
+	return getComputerObject[ComputerInfoResponse](ctx, "GET", "/", nil, false)
 }
 
 func GetComputerUser(ctx context.Context, addr string) (*ComputerUserResponse, error) {
-	user, err := getComputerObject[ComputerUserResponse](ctx, "GET", "/users/"+addr, nil)
-	if computerNotFound(err) {
-		return nil, nil
-	}
-	return user, err
+	return getComputerObject[ComputerUserResponse](ctx, "GET", "/users/"+addr, nil, true)
 }
 
 func (c ComputerDeployedAsset) GetSolanaAssetId() string {
@@ -222,7 +227,7 @@ func (c ComputerDeployedAsset) GetSolanaAssetId() string {
 
 func GetComputerDeployedAssets(ctx context.Context) ([]*ComputerDeployedAsset, error) {
 	var assets []*ComputerDeployedAsset
-	err := readComputerResponse(ctx, "GET", "/deployed_assets", nil, &assets)
+	_, err := readComputerResponse(ctx, "GET", "/deployed_assets", nil, &assets)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +235,7 @@ func GetComputerDeployedAssets(ctx context.Context) ([]*ComputerDeployedAsset, e
 }
 
 func GetComputerSystemCall(ctx context.Context, id string) (*ComputerSystemCallResponse, error) {
-	call, err := getComputerObject[ComputerSystemCallResponse](ctx, "GET", "/system_calls/"+id, nil)
-	if computerNotFound(err) {
-		return nil, nil
-	}
-	return call, err
+	return getComputerObject[ComputerSystemCallResponse](ctx, "GET", "/system_calls/"+id, nil, true)
 }
 
 func ComputerDeployExternalAsset(ctx context.Context, assets []string) error {
@@ -248,7 +249,8 @@ func ComputerDeployExternalAsset(ctx context.Context, assets []string) error {
 	if err != nil {
 		return err
 	}
-	return readComputerResponse(ctx, http.MethodPost, "/deployed_assets", data, nil)
+	_, err = readComputerResponse(ctx, http.MethodPost, "/deployed_assets", data, nil)
+	return err
 }
 
 func LockComputerNonceAccount(ctx context.Context, mix string) (*ComputerNonceAccountResponse, error) {
@@ -258,12 +260,12 @@ func LockComputerNonceAccount(ctx context.Context, mix string) (*ComputerNonceAc
 	if err != nil {
 		return nil, err
 	}
-	return getComputerObject[ComputerNonceAccountResponse](ctx, "POST", "/nonce_accounts", data)
+	return getComputerObject[ComputerNonceAccountResponse](ctx, "POST", "/nonce_accounts", data, false)
 }
 
 func GetComputerNonceAccounts(ctx context.Context, mixAddress string) ([]*ComputerNonceAccount, error) {
 	var accounts []*ComputerNonceAccount
-	err := readComputerResponse(ctx, "GET", "/nonce_accounts/"+mixAddress, nil, &accounts)
+	_, err := readComputerResponse(ctx, "GET", "/nonce_accounts/"+mixAddress, nil, &accounts)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +279,7 @@ func GetFeeOnXINBasedOnSOL(ctx context.Context, solAmount string) (*ComputerFeeR
 	if err != nil {
 		return nil, err
 	}
-	return getComputerObject[ComputerFeeResponse](ctx, "POST", "/fee", data)
+	return getComputerObject[ComputerFeeResponse](ctx, "POST", "/fee", data, false)
 }
 
 func RegisterComputer(ctx context.Context, su *SafeUser) (*SequencerTransactionRequest, error) {

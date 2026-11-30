@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/MixinNetwork/mixin/crypto"
 )
@@ -91,4 +92,23 @@ func (g GhostKeys) KeysSlice() []*crypto.Key {
 		keys[i] = &key
 	}
 	return keys
+}
+
+func (g *GhostKeys) outputKeys(count int) ([]*crypto.Key, crypto.Key, error) {
+	if g == nil || count == 0 || len(g.Keys) != count {
+		return nil, crypto.Key{}, fmt.Errorf("expected %d ghost keys", count)
+	}
+	mask, err := crypto.KeyFromString(g.Mask)
+	if err != nil || !mask.CheckPublicKey() {
+		return nil, crypto.Key{}, fmt.Errorf("invalid ghost mask")
+	}
+	keys := make([]*crypto.Key, count)
+	for i, k := range g.Keys {
+		key, err := crypto.KeyFromString(k)
+		if err != nil || !key.CheckPublicKey() {
+			return nil, crypto.Key{}, fmt.Errorf("invalid ghost key at index %d", i)
+		}
+		keys[i] = &key
+	}
+	return keys, mask, nil
 }

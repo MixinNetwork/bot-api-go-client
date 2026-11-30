@@ -32,8 +32,8 @@ func TestReport(t *testing.T) {
 	}
 
 	buf, err := am.Marshal()
-	require.Nil(err)
-	require.Equal(73, len(buf))
+	require.NoError(err)
+	require.Equal("project: rpc-bsc-p-30\nstatus: 200\ndata:\n    - name: bar\n      value: foo\n", string(buf))
 }
 
 func TestAppMessageRoundTrip(t *testing.T) {
@@ -70,9 +70,10 @@ func TestCheckRetryableError(t *testing.T) {
 	}
 }
 
-func TestReportToMonitorReturnsExistingTransaction(t *testing.T) {
+func TestReportToMonitorSkipsExistingTransaction(t *testing.T) {
 	seed := sha256.Sum256([]byte("monitor-report-test"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
 		assert.True(t, strings.HasPrefix(r.URL.Path, "/safe/transactions/"))
 		assert.True(t, strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "))
 		_, _ = w.Write([]byte(`{"data":{"request_id":"existing"}}`))

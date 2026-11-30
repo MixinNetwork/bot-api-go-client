@@ -3,12 +3,11 @@ package bot
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/rand"
-	"fmt"
 	"testing"
 
 	"filippo.io/edwards25519"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/curve25519"
 )
 
@@ -20,29 +19,16 @@ func TestHashMember(t *testing.T) {
 }
 
 func TestCurve25519Conversion(t *testing.T) {
-	public, private, _ := ed25519.GenerateKey(rand.Reader)
-	fmt.Println(public)
-	fmt.Println(private.Seed())
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, ed25519.SeedSize))
+	public := private.Public().(ed25519.PublicKey)
 	var curve25519Private [32]byte
 	PrivateKeyToCurve25519(&curve25519Private, private)
-	curve25519Public, err := curve25519.X25519(curve25519Private[:], curve25519.Basepoint)
-	if err != nil {
-		t.Fatalf("PublicKeyToCurve25519 failed")
-	}
-
+	want, err := curve25519.X25519(curve25519Private[:], curve25519.Basepoint)
+	require.NoError(t, err)
 	p, err := (&edwards25519.Point{}).SetBytes(public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Println(p.BytesMontgomery())
-
-	curve25519Public2, err := PublicKeyToCurve25519(public)
-	if err != nil {
-		t.Fatalf("PublicKeyToCurve25519 failed")
-	}
-
-	fmt.Println(curve25519Public)
-	if !bytes.Equal(curve25519Public, curve25519Public2[:]) {
-		t.Errorf("Values didn't match: curve25519 produced %x, conversion produced %x", curve25519Public[:], curve25519Public2[:])
-	}
+	require.NoError(t, err)
+	got, err := PublicKeyToCurve25519(public)
+	require.NoError(t, err)
+	require.Equal(t, want, got[:])
+	require.Equal(t, p.BytesMontgomery(), got[:])
 }
