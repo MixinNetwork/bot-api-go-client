@@ -19,28 +19,34 @@ var transferCmdCli = &cli.Command{
 	Action: transferCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend",
 		},
 		&cli.StringFlag{
-			Name:  "asset,a",
-			Usage: "asset",
+			Name:    "asset",
+			Aliases: []string{"a"},
+			Usage:   "asset",
 		},
 		&cli.StringFlag{
-			Name:  "amount,z",
-			Usage: "amount",
+			Name:    "amount",
+			Aliases: []string{"z"},
+			Usage:   "amount",
 		},
 		&cli.StringFlag{
-			Name:  "receiver,r",
-			Usage: "receiver",
+			Name:    "receiver",
+			Aliases: []string{"r"},
+			Usage:   "receiver",
 		},
 		&cli.StringFlag{
-			Name:  "trace,t",
-			Usage: "trace",
+			Name:    "trace",
+			Aliases: []string{"t"},
+			Usage:   "trace",
 		},
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }
@@ -94,28 +100,34 @@ var batchTransferCmdCli = &cli.Command{
 	Action: batchTransferCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "asset,a",
-			Usage: "asset",
+			Name:    "asset",
+			Aliases: []string{"a"},
+			Usage:   "asset",
 		},
 		&cli.StringFlag{
-			Name:  "amount,z",
-			Usage: "amount",
+			Name:    "amount",
+			Aliases: []string{"z"},
+			Usage:   "amount",
 		},
 		&cli.StringFlag{
-			Name:  "receiver,r",
-			Usage: "receiver",
+			Name:    "receiver",
+			Aliases: []string{"r"},
+			Usage:   "receiver",
 		},
 		&cli.StringFlag{
-			Name:  "trace,t",
-			Usage: "trace",
+			Name:    "trace",
+			Aliases: []string{"t"},
+			Usage:   "trace",
 		},
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "input,cvs",
-			Usage: "read input from csv file and transfer all rows",
+			Name:    "input",
+			Aliases: []string{"cvs"},
+			Usage:   "read input from csv file and transfer all rows",
 		},
 	},
 }
@@ -239,20 +251,24 @@ var notifySnapshotCmdCli = &cli.Command{
 	Action: notifySnapshotCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "hash,h",
-			Usage: "transaction hash",
+			Name:    "hash",
+			Aliases: []string{"H"},
+			Usage:   "transaction hash",
 		},
 		&cli.Int64Flag{
-			Name:  "index,i",
-			Usage: "output index",
+			Name:    "index",
+			Aliases: []string{"i"},
+			Usage:   "output index",
 		},
 		&cli.StringFlag{
-			Name:  "receiver,r",
-			Usage: "receiver id",
+			Name:    "receiver",
+			Aliases: []string{"r"},
+			Usage:   "receiver id",
 		},
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }

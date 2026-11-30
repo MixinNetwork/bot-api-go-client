@@ -19,8 +19,9 @@ var botMigrateTIPCmdCli = &cli.Command{
 	Action: botMigrateTIPCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }
@@ -53,12 +54,14 @@ var registerSafeCMDCli = &cli.Command{
 	Action: registerSafeCMD,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "key,s",
-			Usage: "seed for spend private key",
+			Name:    "key",
+			Aliases: []string{"s"},
+			Usage:   "seed for spend private key",
 		},
 	},
 }

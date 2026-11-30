@@ -13,8 +13,9 @@ var safeSnapshotsCmdCli = &cli.Command{
 	Action: safeSnapshotsCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }
@@ -39,8 +40,9 @@ var safeSnapshotCmdCli = &cli.Command{
 	Action: safeSnapshotCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "id",

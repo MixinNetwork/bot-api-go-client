@@ -25,8 +25,9 @@ var upgradeLegacyUserCmdCli = &cli.Command{
 	Action: upgradeLegacyUserCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore format is like above comments",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore format is like above comments",
 		},
 	},
 }

@@ -14,32 +14,38 @@ var withdrawalCmdCli = &cli.Command{
 	Action: withdrawalCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "asset,a",
-			Usage: "asset",
+			Name:    "asset",
+			Aliases: []string{"a"},
+			Usage:   "asset",
 		},
 		&cli.StringFlag{
-			Name:  "amount,z",
-			Usage: "amount",
+			Name:    "amount",
+			Aliases: []string{"z"},
+			Usage:   "amount",
 		},
 		&cli.StringFlag{
-			Name:  "destination,d",
-			Usage: "destination",
+			Name:    "destination",
+			Aliases: []string{"d"},
+			Usage:   "destination",
 		},
 		&cli.StringFlag{
 			Name:  "tag",
 			Usage: "tag",
 		},
 		&cli.StringFlag{
-			Name:  "trace,t",
-			Usage: "trace",
+			Name:    "trace",
+			Aliases: []string{"t"},
+			Usage:   "trace",
 		},
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend",
 		},
 		&cli.BoolFlag{
 			Name:  "prefer-asset-fee",

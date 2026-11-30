@@ -16,8 +16,9 @@ var getUsersCmdCli = &cli.Command{
 	Action: getUsersCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "users",
@@ -33,19 +34,18 @@ func getUsersCmd(ctx *cli.Context) error {
 	log.Println(keystore, idStr)
 	dat, err := os.ReadFile(keystore)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	log.Println(string(dat))
 	var su bot.SafeUser
 	err = json.Unmarshal([]byte(dat), &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	ids := strings.Split(idStr, ",")
 	users, err := bot.GetUsers(context.Background(), ids, &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	for _, user := range users {
 		log.Printf("%#v", user)
@@ -58,8 +58,9 @@ var userCmdCli = &cli.Command{
 	Action: userCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "id",
@@ -74,18 +75,17 @@ func userCmd(c *cli.Context) error {
 
 	dat, err := os.ReadFile(keystore)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	log.Println(string(dat))
 	var su bot.SafeUser
 	err = json.Unmarshal([]byte(dat), &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	user, err := bot.GetUser(context.Background(), id, &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	log.Printf("%#v", user)
 	return nil
@@ -96,8 +96,9 @@ var searchUserCmdCli = &cli.Command{
 	Action: searchUserCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "query",
@@ -112,21 +113,21 @@ func searchUserCmd(ctx *cli.Context) error {
 
 	dat, err := os.ReadFile(keystore)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	var su bot.SafeUser
 	err = json.Unmarshal([]byte(dat), &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	user, err := bot.SearchUser(context.Background(), q, &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	data, err := json.MarshalIndent(user, "", "  ")
 	if err != nil {
-		panic(err)
+		return err
 	}
 	logger := log.New(os.Stdout, "", 0)
 	logger.Println(string(data))

@@ -15,8 +15,9 @@ var appMeCmdCli = &cli.Command{
 	Action: appMeCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }
@@ -26,17 +27,16 @@ func appMeCmd(c *cli.Context) error {
 
 	dat, err := os.ReadFile(keystore)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	log.Println(string(dat))
 	var su bot.SafeUser
 	err = json.Unmarshal([]byte(dat), &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	me, err := bot.RequestUserMe(context.Background(), &su)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	log.Printf("%#v", me)
 	return nil

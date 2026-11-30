@@ -13,12 +13,14 @@ var safeOutputsCmdCli = &cli.Command{
 	Action: safeOutputsCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "asset,a",
-			Usage: "asset",
+			Name:    "asset",
+			Aliases: []string{"a"},
+			Usage:   "asset",
 		},
 	},
 }
@@ -46,8 +48,9 @@ var safeOutputCmdCli = &cli.Command{
 	Action: safeOutputCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "id",
@@ -76,12 +79,14 @@ var assetBalanceCmdCli = &cli.Command{
 	Action: assetBalanceCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "asset,a",
-			Usage: "asset",
+			Name:    "asset",
+			Aliases: []string{"a"},
+			Usage:   "asset",
 		},
 	},
 }
@@ -124,8 +129,9 @@ var assetsBalanceCmdCli = &cli.Command{
 	Action: assetsBalanceCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 	},
 }

@@ -10,7 +10,14 @@ import (
 )
 
 func main() {
-	app := &cli.App{
+	if err := newApp().Run(os.Args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func newApp() *cli.App {
+	return &cli.App{
 		Name:    "mixin-bot",
 		Usage:   "Mixin bot API cli",
 		Version: "3.0.1",
@@ -45,10 +52,6 @@ func main() {
 			createRegisterSafeBareUserCmdCli,
 			upgradeLegacyUserCmdCli,
 		},
-	}
-	err := app.Run(os.Args)
-	if err != nil {
-		fmt.Println(err)
 	}
 }
 

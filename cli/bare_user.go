@@ -20,16 +20,19 @@ var bareUserCmdCli = &cli.Command{
 	Action: createBareUserCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "session_private_key,sk",
-			Usage: "session private key is an ed25519 private key seed",
+			Name:    "session_private_key",
+			Aliases: []string{"sk"},
+			Usage:   "session private key is an ed25519 private key seed",
 		},
 		&cli.StringFlag{
-			Name:  "name,n",
-			Usage: "bare user full name",
+			Name:    "name",
+			Aliases: []string{"n"},
+			Usage:   "bare user full name",
 		},
 	},
 }
@@ -74,12 +77,14 @@ var registerSafeBareUserCmdCli = &cli.Command{
 	Action: registerSafeBareUserCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend",
 		},
 	},
 }
@@ -104,16 +109,19 @@ var createRegisterSafeBareUserCmdCli = &cli.Command{
 	Action: createRegisterSafeBareUserCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "server,sk",
-			Usage: "server private key",
+			Name:    "server",
+			Aliases: []string{"sk"},
+			Usage:   "server private key",
 		},
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend key",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend key",
 		},
 	},
 }

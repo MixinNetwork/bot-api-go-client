@@ -16,22 +16,26 @@ var safeGhostKeysCmdCli = &cli.Command{
 	Action: safeGhostKeysCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "receivers,r",
-			Usage: "comma separated list of receiver UUIDs",
+			Name:    "receivers",
+			Aliases: []string{"r"},
+			Usage:   "comma separated list of receiver UUIDs",
 		},
 		&cli.UintFlag{
-			Name:  "index,i",
-			Usage: "index value",
-			Value: 0,
+			Name:    "index",
+			Aliases: []string{"i"},
+			Usage:   "index value",
+			Value:   0,
 		},
 		&cli.StringFlag{
-			Name:  "hint,h",
-			Usage: "hint text",
-			Value: "",
+			Name:    "hint",
+			Aliases: []string{"H"},
+			Usage:   "hint text",
+			Value:   "",
 		},
 	},
 }

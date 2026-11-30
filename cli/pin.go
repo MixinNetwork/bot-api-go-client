@@ -18,12 +18,14 @@ var verifyPINCmdCli = &cli.Command{
 	Action: verifyPINCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend",
 		},
 	},
 }
@@ -49,12 +51,14 @@ var updatePINCmdCli = &cli.Command{
 	Action: updatePINCmd,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
-			Name:  "spend,s",
-			Usage: "spend",
+			Name:    "spend",
+			Aliases: []string{"s"},
+			Usage:   "spend",
 		},
 	},
 }

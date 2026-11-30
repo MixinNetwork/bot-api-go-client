@@ -16,8 +16,9 @@ var requestDepositEntryCmdCli = &cli.Command{
 	Action: requestDepositEntry,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "keystore,k",
-			Usage: "keystore download from https://developers.mixin.one/dashboard",
+			Name:    "keystore",
+			Aliases: []string{"k"},
+			Usage:   "keystore download from https://developers.mixin.one/dashboard",
 		},
 		&cli.StringFlag{
 			Name:  "chain",
