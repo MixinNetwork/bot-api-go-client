@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid/v5"
-	"github.com/pkg/errors"
 )
 
 const (
@@ -102,65 +102,118 @@ type ComputerFeeResponse struct {
 	Error `json:"error"`
 }
 
-func doComputerRequest(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+// Computer uses the HTTP status and an error field that can be a string
+// or a JSON-encoded Go error. A Go error with no exported fields becomes {}.
+func computerResponseError(status int, detail json.RawMessage) Error {
+	apiErr := Error{Status: status, Code: status, Description: http.StatusText(status)}
+	var message string
+	if json.Unmarshal(detail, &message) == nil && message != "" {
+		apiErr.Description = message
+	} else if len(detail) > 0 && detail[0] == '{' {
+		var nested Error
+		if json.Unmarshal(detail, &nested) == nil && nested.Code != 0 {
+			nested.Status = status
+			return nested
+		}
+		if len(bytes.TrimSpace(detail[1:len(detail)-1])) > 0 {
+			apiErr.Description = string(detail)
+		}
+	}
+	return apiErr
+}
+
+func readComputerResponse(ctx context.Context, method, path string, body []byte, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, method, computerUri+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := computerClient.Do(req)
 	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 500 {
-		resp.Body.Close()
-		return nil, errors.Wrap(ServerError(ctx, nil), fmt.Sprintf("response status code %d", resp.StatusCode))
-	}
-	return resp, nil
-}
-
-func computerRequest(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	resp, err := doComputerRequest(ctx, method, path, body)
-	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ServerError(ctx, err)
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+
+	var envelope struct {
+		Error *json.RawMessage `json:"error"`
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Keep the HTTP status even when a proxy sends a non-JSON error page.
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope); err == nil && envelope.Error != nil {
+			return computerResponseError(resp.StatusCode, *envelope.Error)
+		}
+		return computerResponseError(resp.StatusCode, nil)
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ServerError(ctx, err)
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) > 0 && data[0] == '{' {
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			return BadDataError(ctx)
+		}
+		// Preserve the SDK's support for structured errors in a 2xx response.
+		if envelope.Error != nil {
+			var legacy Error
+			if err := json.Unmarshal(*envelope.Error, &legacy); err != nil || (dst == nil && legacy.Code == 0) {
+				return fmt.Errorf("computer request returned an error: %s", *envelope.Error)
+			}
+			if legacy.Code != 0 {
+				legacy.Status = resp.StatusCode
+				return legacy
+			}
+		}
+		if dst == nil {
+			return nil
+		}
+	}
+	if dst == nil {
+		if len(data) == 0 {
+			return nil
+		}
+		return BadDataError(ctx)
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		return BadDataError(ctx)
+	}
+	return nil
+}
+
+func computerNotFound(err error) bool {
+	var e Error
+	return errors.As(err, &e) && (e.Status == http.StatusNotFound ||
+		(e.Status >= 200 && e.Status < 300 && e.Code == http.StatusNotFound))
+}
+
+func getComputerObject[T any](ctx context.Context, method, path string, body []byte) (*T, error) {
+	var result *T
+	if err := readComputerResponse(ctx, method, path, body, &result); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, BadDataError(ctx)
+	}
+	return result, nil
 }
 
 func GetComputerInfo(ctx context.Context) (*ComputerInfoResponse, error) {
-	body, err := computerRequest(ctx, "GET", "/", nil)
-	if err != nil {
-		return nil, ServerError(ctx, err)
-	}
-	var resp *ComputerInfoResponse
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	if resp.Error.Code > 0 {
-		return nil, resp.Error
-	}
-	return resp, nil
+	return getComputerObject[ComputerInfoResponse](ctx, "GET", "/", nil)
 }
 
 func GetComputerUser(ctx context.Context, addr string) (*ComputerUserResponse, error) {
-	body, err := computerRequest(ctx, "GET", "/users/"+addr, nil)
-	if err != nil {
-		return nil, ServerError(ctx, err)
+	user, err := getComputerObject[ComputerUserResponse](ctx, "GET", "/users/"+addr, nil)
+	if computerNotFound(err) {
+		return nil, nil
 	}
-	var resp *ComputerUserResponse
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	if resp.Error.Code > 0 {
-		if resp.Error.Code == 404 {
-			return nil, nil
-		}
-		return nil, resp.Error
-	}
-	return resp, nil
+	return user, err
 }
 
 func (c ComputerDeployedAsset) GetSolanaAssetId() string {
@@ -168,35 +221,20 @@ func (c ComputerDeployedAsset) GetSolanaAssetId() string {
 }
 
 func GetComputerDeployedAssets(ctx context.Context) ([]*ComputerDeployedAsset, error) {
-	body, err := computerRequest(ctx, "GET", "/deployed_assets", nil)
+	var assets []*ComputerDeployedAsset
+	err := readComputerResponse(ctx, "GET", "/deployed_assets", nil, &assets)
 	if err != nil {
-		return nil, ServerError(ctx, err)
+		return nil, err
 	}
-	var resp []*ComputerDeployedAsset
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	return resp, nil
+	return assets, nil
 }
 
 func GetComputerSystemCall(ctx context.Context, id string) (*ComputerSystemCallResponse, error) {
-	body, err := computerRequest(ctx, "GET", "/system_calls/"+id, nil)
-	if err != nil {
-		return nil, ServerError(ctx, err)
+	call, err := getComputerObject[ComputerSystemCallResponse](ctx, "GET", "/system_calls/"+id, nil)
+	if computerNotFound(err) {
+		return nil, nil
 	}
-	var resp *ComputerSystemCallResponse
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	if resp.Error.Code > 0 {
-		if resp.Error.Code == 404 {
-			return nil, nil
-		}
-		return nil, resp.Error
-	}
-	return resp, nil
+	return call, err
 }
 
 func ComputerDeployExternalAsset(ctx context.Context, assets []string) error {
@@ -210,28 +248,7 @@ func ComputerDeployExternalAsset(ctx context.Context, assets []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := doComputerRequest(ctx, http.MethodPost, "/deployed_assets", data)
-	if err != nil {
-		return ServerError(ctx, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if err != nil {
-			return fmt.Errorf("asset deployment returned HTTP %d: %w", resp.StatusCode, err)
-		}
-		return Error{Status: resp.StatusCode, Code: resp.StatusCode, Description: fmt.Sprintf("asset deployment failed: %s", bytes.TrimSpace(detail))}
-	}
-	var result struct {
-		Error *json.RawMessage `json:"error"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil && err != io.EOF {
-		return fmt.Errorf("decode asset deployment response: %w", err)
-	}
-	if result.Error != nil {
-		return fmt.Errorf("asset deployment failed: %s", *result.Error)
-	}
-	return nil
+	return readComputerResponse(ctx, http.MethodPost, "/deployed_assets", data, nil)
 }
 
 func LockComputerNonceAccount(ctx context.Context, mix string) (*ComputerNonceAccountResponse, error) {
@@ -241,29 +258,16 @@ func LockComputerNonceAccount(ctx context.Context, mix string) (*ComputerNonceAc
 	if err != nil {
 		return nil, err
 	}
-	body, err := computerRequest(ctx, "POST", "/nonce_accounts", data)
-	if err != nil {
-		return nil, ServerError(ctx, err)
-	}
-	var resp *ComputerNonceAccountResponse
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	return resp, nil
+	return getComputerObject[ComputerNonceAccountResponse](ctx, "POST", "/nonce_accounts", data)
 }
 
 func GetComputerNonceAccounts(ctx context.Context, mixAddress string) ([]*ComputerNonceAccount, error) {
-	body, err := computerRequest(ctx, "GET", "/nonce_accounts/"+mixAddress, nil)
+	var accounts []*ComputerNonceAccount
+	err := readComputerResponse(ctx, "GET", "/nonce_accounts/"+mixAddress, nil, &accounts)
 	if err != nil {
-		return nil, ServerError(ctx, err)
+		return nil, err
 	}
-	var resp []*ComputerNonceAccount
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	return resp, nil
+	return accounts, nil
 }
 
 func GetFeeOnXINBasedOnSOL(ctx context.Context, solAmount string) (*ComputerFeeResponse, error) {
@@ -273,16 +277,7 @@ func GetFeeOnXINBasedOnSOL(ctx context.Context, solAmount string) (*ComputerFeeR
 	if err != nil {
 		return nil, err
 	}
-	body, err := computerRequest(ctx, "POST", "/fee", data)
-	if err != nil {
-		return nil, ServerError(ctx, err)
-	}
-	var resp *ComputerFeeResponse
-	err = json.Unmarshal(body, &resp)
-	if err != nil {
-		return nil, BadDataError(ctx)
-	}
-	return resp, nil
+	return getComputerObject[ComputerFeeResponse](ctx, "POST", "/fee", data)
 }
 
 func RegisterComputer(ctx context.Context, su *SafeUser) (*SequencerTransactionRequest, error) {

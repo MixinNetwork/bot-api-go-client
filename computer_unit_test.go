@@ -19,6 +19,7 @@ func TestComputerAPIEndpoints(t *testing.T) {
 	requests := 0
 	computerClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		requests++
+		status := http.StatusOK
 		var response string
 		switch r.URL.Path {
 		case "/":
@@ -26,7 +27,8 @@ func TestComputerAPIEndpoints(t *testing.T) {
 		case "/users/mix":
 			response = `{"id":"1","mix_address":"mix","chain_address":"chain"}`
 		case "/users/missing":
-			response = `{"error":{"code":404}}`
+			status = http.StatusNotFound
+			response = `{"error":"user"}`
 		case "/deployed_assets":
 			if r.Method == http.MethodPost {
 				body, err := io.ReadAll(r.Body)
@@ -39,16 +41,28 @@ func TestComputerAPIEndpoints(t *testing.T) {
 		case "/system_calls/call":
 			response = `{"id":"call","state":"done"}`
 		case "/system_calls/missing":
-			response = `{"error":{"code":404}}`
+			status = http.StatusNotFound
+			response = `{"error":"404"}`
+		case "/nonce_accounts/mix":
+			require.Equal(t, http.MethodGet, r.Method)
+			response = `[{"address":"account","call_id":"call"}]`
 		case "/nonce_accounts":
+			require.Equal(t, http.MethodPost, r.Method)
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"mix":"mix"}`, string(body))
 			response = `{"mix":"mix","nonce_address":"nonce"}`
 		case "/fee":
+			require.Equal(t, http.MethodPost, r.Method)
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"sol_amount":"1"}`, string(body))
 			response = `{"fee_id":"fee","xin_amount":"2"}`
 		default:
 			t.Fatalf("unexpected computer request %s %s", r.Method, r.URL.Path)
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
+			StatusCode: status,
 			Header:     make(http.Header),
 			Body:       io.NopCloser(strings.NewReader(response)),
 			Request:    r,
@@ -67,6 +81,7 @@ func TestComputerAPIEndpoints(t *testing.T) {
 	assert.Nil(t, user)
 	assets, err := GetComputerDeployedAssets(ctx)
 	require.NoError(t, err)
+	require.Len(t, assets, 1)
 	assert.Equal(t, "asset", assets[0].AssetID)
 	call, err := GetComputerSystemCall(ctx, "call")
 	require.NoError(t, err)
@@ -82,43 +97,103 @@ func TestComputerAPIEndpoints(t *testing.T) {
 	nonce, err := LockComputerNonceAccount(ctx, "mix")
 	require.NoError(t, err)
 	assert.Equal(t, "nonce", nonce.NonceAddress)
+	accounts, err := GetComputerNonceAccounts(ctx, "mix")
+	require.NoError(t, err)
+	require.Equal(t, []*ComputerNonceAccount{{Address: "account", CallID: "call"}}, accounts)
 	fee, err := GetFeeOnXINBasedOnSOL(ctx, "1")
 	require.NoError(t, err)
 	assert.Equal(t, "2", fee.XINAmount)
 	assert.Equal(t, UniqueObjectId(SolanaChainId, "address"), assets[0].GetSolanaAssetId())
 }
 
+func mockComputerResponse(t *testing.T, status int, body string) {
+	t.Helper()
+	previous := computerClient
+	t.Cleanup(func() { computerClient = previous })
+	computerClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+}
+
+// Failure fixtures follow solana/http.go at MixinNetwork/computer@82f5ff3
+// and the RenderError implementation in MixinNetwork/safe v0.30.0.
+func TestComputerHTTPErrorResponses(t *testing.T) {
+	lock := func(t *testing.T) error {
+		v, err := LockComputerNonceAccount(t.Context(), "mix")
+		require.Nil(t, v)
+		return err
+	}
+	fee := func(t *testing.T) error {
+		v, err := GetFeeOnXINBasedOnSOL(t.Context(), "1")
+		require.Nil(t, v)
+		return err
+	}
+	deploy := func(t *testing.T) error { return ComputerDeployExternalAsset(t.Context(), []string{XINAssetId}) }
+	tests := []struct {
+		name              string
+		call              func(*testing.T) error
+		status            int
+		body, description string
+	}{
+		{"invalid deployment ID", deploy, 400, `{"error":"invalid id"}`, "invalid id"},
+		{"Solana asset deployment", deploy, 400, `{"error":"chain"}`, "chain"},
+		{"empty Go error object", fee, 400, `{"error":{}}`, "Bad Request"},
+		{"Go error with fields", deploy, 400, `{"error":{"Offset":11}}`, `{"Offset":11}`},
+		{"deployment store error followed by another write", deploy, 400, `{"error":{}}{"assets":[]}`, "Bad Request"},
+		{"unknown nonce user", lock, 404, `{"error":"user"}`, "user"},
+		{"no spare nonce", lock, 404, `{"error":"nonce"}`, "nonce"},
+		{"nonce limit", lock, 429, `{"error":"nonce limit"}`, "nonce limit"},
+		{"missing fee", fee, 404, `{"error":"fee"}`, "fee"},
+		{"empty nonce list address", func(t *testing.T) error {
+			v, err := GetComputerNonceAccounts(t.Context(), "")
+			require.Nil(t, v)
+			return err
+		}, 405, "", "Method Not Allowed"},
+		{"list store failure", func(t *testing.T) error {
+			v, err := GetComputerDeployedAssets(t.Context())
+			require.Nil(t, v)
+			return err
+		}, 500, `{"error":"500"}`, "500"},
+		{"deployment server failure", deploy, 500, `{"error":"500"}`, "500"},
+		{"non-JSON gateway failure", deploy, 502, "bad gateway", "Bad Gateway"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockComputerResponse(t, tc.status, tc.body)
+			var e Error
+			require.ErrorAs(t, tc.call(t), &e)
+			require.Equal(t, tc.status, e.Status)
+			require.Equal(t, tc.status, e.Code)
+			require.Equal(t, tc.description, e.Description)
+		})
+	}
+}
+
 func TestComputerDeployExternalAssetResponses(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   string
+		name     string
+		status   int
+		body     string
+		wantCode int
+		wantText string
 	}{
-		{"invalid asset", 400, `{"error":"id"}`, "id"},
-		{"API rejection", 400, `{"error":{"code":400,"description":"invalid asset"}}`, "invalid asset"},
-		{"empty rejection", 403, "", "403"},
-		{"gateway failure", 502, "bad gateway", "500"},
-		{"error in success response", 200, `{"error":"chain"}`, "chain"},
-		{"invalid JSON", 200, "{", "decode"},
-		{"no content", 204, "", ""},
+		{"error in a success response", 200, `{"error":"chain"}`, 0, "chain"},
+		{"invalid JSON", 200, "{", 10002, ""},
+		{"multiple success documents", 200, `{} {"error":"failed"}`, 10002, ""},
+		{"empty success", 204, "", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := computerClient
-			t.Cleanup(func() { computerClient = old })
-			computerClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-			})}
+			mockComputerResponse(t, tc.status, tc.body)
 			err := ComputerDeployExternalAsset(t.Context(), []string{XINAssetId})
-			if tc.want == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tc.want)
-			if tc.status >= 400 && tc.status < 500 {
+			switch {
+			case tc.wantCode != 0:
 				var e Error
 				require.ErrorAs(t, err, &e)
-				require.Equal(t, tc.status, e.Status)
+				require.Equal(t, tc.wantCode, e.Code)
+			case tc.wantText != "":
+				require.ErrorContains(t, err, tc.wantText)
+			default:
+				require.NoError(t, err)
 			}
 		})
 	}
@@ -131,40 +206,56 @@ func TestComputerRequestHonorsContext(t *testing.T) {
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := computerRequest(ctx, http.MethodGet, "/", nil)
+	_, err := GetComputerInfo(ctx)
 	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, ComputerDeployExternalAsset(ctx, []string{XINAssetId}), context.Canceled)
 }
 
 func TestComputerResponseErrors(t *testing.T) {
-	tests := []struct {
-		name       string
-		statusCode int
-		body       string
+	for _, tc := range []struct {
+		name, body string
 		wantCode   int
 	}{
-		{name: "bad JSON", statusCode: http.StatusOK, body: "{", wantCode: 10002},
-		{name: "API error", statusCode: http.StatusOK, body: `{"error":{"code":123,"description":"bad"}}`, wantCode: 123},
-		{name: "server error", statusCode: http.StatusBadGateway, body: "bad gateway", wantCode: 500},
+		{"null object", "null", 10002},
+		{"bad JSON", "{", 10002},
+		{"legacy API error", `{"error":{"code":123,"description":"bad"}}`, 123},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockComputerResponse(t, http.StatusOK, tc.body)
+			info, err := GetComputerInfo(t.Context())
+			var e Error
+			require.ErrorAs(t, err, &e)
+			require.Equal(t, tc.wantCode, e.Code)
+			require.Nil(t, info)
+		})
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			oldClient := computerClient
-			t.Cleanup(func() { computerClient = oldClient })
-			computerClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: tt.statusCode,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader(tt.body)),
-					Request:    r,
-				}, nil
-			})}
-			_, err := GetComputerInfo(context.Background())
-			require.Error(t, err)
-			var apiError Error
-			require.ErrorAs(t, err, &apiError)
-			assert.Equal(t, tt.wantCode, apiError.Code)
+}
+
+func TestComputerLookupErrorStatus(t *testing.T) {
+	const nested = `{"error":{"status":202,"code":404,"description":"unknown asset"}}`
+	for _, tc := range []struct {
+		name    string
+		status  int
+		missing bool
+	}{
+		{"legacy missing lookup", 200, true},
+		{"upstream HTTP rejection", 400, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockComputerResponse(t, tc.status, nested)
+			call, err := GetComputerSystemCall(t.Context(), "id")
+			require.Nil(t, call)
+			if tc.missing {
+				require.NoError(t, err)
+				return
+			}
+			var e Error
+			require.ErrorAs(t, err, &e)
+			require.Equal(t, tc.status, e.Status)
+			require.Equal(t, 404, e.Code)
+			require.Equal(t, "unknown asset", e.Description)
 		})
 	}
 }
