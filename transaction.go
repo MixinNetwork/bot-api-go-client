@@ -122,28 +122,28 @@ func parseKernelAmount(value string) (common.Integer, error) {
 
 func recipientAmount(r *TransactionRecipient) (common.Integer, error) {
 	if r == nil {
-		return common.Zero, errors.New("nil transaction recipient")
+		return common.Integer{}, errors.New("nil transaction recipient")
 	}
 	amount, err := parseKernelAmount(r.Amount)
 	if err != nil || amount.Sign() <= 0 {
-		return common.Zero, fmt.Errorf("invalid recipient amount %q", r.Amount)
+		return common.Integer{}, fmt.Errorf("invalid recipient amount %q", r.Amount)
 	}
 	return amount, nil
 }
 
 func inputAmount(out *Output) (common.Integer, error) {
 	if out == nil {
-		return common.Zero, errors.New("nil transaction input")
+		return common.Integer{}, errors.New("nil transaction input")
 	}
 	amount, err := parseKernelAmount(out.Amount)
 	if err != nil || amount.Sign() <= 0 {
-		return common.Zero, fmt.Errorf("invalid input amount %q", out.Amount)
+		return common.Integer{}, fmt.Errorf("invalid input amount %q", out.Amount)
 	}
 	return amount, nil
 }
 
 func SendTransactionWithChangeOutputs(ctx context.Context, assetId string, recipients []*TransactionRecipient, traceId string, extra []byte, references []string, splitAmount string, splitCount int, u *SafeUser) (*SequencerTransactionRequest, error) {
-	return SendTransactionWithUtxosAndChangeOutputs(ctx, assetId, recipients, traceId, extra, references, splitAmount, splitCount, nil, common.Zero, u)
+	return SendTransactionWithUtxosAndChangeOutputs(ctx, assetId, recipients, traceId, extra, references, splitAmount, splitCount, nil, common.Integer{}, u)
 }
 
 func SendTransactionWithUtxosAndChangeOutputs(ctx context.Context, assetId string, recipients []*TransactionRecipient, traceId string, extra []byte, references []string, splitAmount string, splitCount int, outputs []*Output, changeAmount common.Integer, u *SafeUser) (*SequencerTransactionRequest, error) {
@@ -181,7 +181,7 @@ func SendTransactionWithUtxosAndChangeOutputs(ctx context.Context, assetId strin
 			}
 
 			var rs []*TransactionRecipient
-			totalAmount := common.Zero
+			var totalAmount common.Integer
 			for i := range splitCount {
 				var amount common.Integer
 				if totalAmount.Add(splitAmt).Cmp(changeAmount) <= 0 && i < splitCount-1 {
@@ -200,7 +200,7 @@ func SendTransactionWithUtxosAndChangeOutputs(ctx context.Context, assetId strin
 				}
 			}
 			// validate change amount
-			validateAmount := common.Zero
+			var validateAmount common.Integer
 			for _, r := range rs {
 				validateAmount = validateAmount.Add(common.NewIntegerFromString(r.Amount))
 			}
@@ -543,7 +543,7 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 	for _, r := range recipients {
 		amt, err := recipientAmount(r)
 		if err != nil {
-			return nil, common.Zero, err
+			return nil, common.Integer{}, err
 		}
 		totalOutput = totalOutput.Add(amt)
 	}
@@ -551,11 +551,11 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 	membersHash := HashMembers([]string{u.UserId})
 	unspentOutputs, err := ListOutputs(ctx, membersHash, 1, assetId, "unspent", 0, 250, u)
 	if err != nil {
-		return nil, common.Zero, err
+		return nil, common.Integer{}, err
 	}
 	if len(unspentOutputs) == 0 {
-		return nil, common.Zero, &UtxoInsufficientError{
-			TotalInput:  common.Zero,
+		return nil, common.Integer{}, &UtxoInsufficientError{
+			TotalInput:  common.Integer{},
 			TotalOutput: totalOutput,
 			OutputSize:  0,
 		}
@@ -565,7 +565,7 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 	for i, o := range unspentOutputs {
 		amt, err := inputAmount(o)
 		if err != nil {
-			return nil, common.Zero, err
+			return nil, common.Integer{}, err
 		}
 		totalInput = totalInput.Add(amt)
 		if totalInput.Cmp(totalOutput) < 0 {
@@ -573,7 +573,7 @@ func requestUnspentOutputsForRecipients(ctx context.Context, assetId string, rec
 		}
 		return unspentOutputs[:i+1], totalInput.Sub(totalOutput), nil
 	}
-	return nil, common.Zero, &UtxoInsufficientError{
+	return nil, common.Integer{}, &UtxoInsufficientError{
 		TotalInput:  totalInput,
 		TotalOutput: totalOutput,
 		OutputSize:  len(unspentOutputs),

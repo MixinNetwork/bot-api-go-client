@@ -92,7 +92,7 @@ type SafeFee struct {
 
 func AssetBalance(ctx context.Context, assetId string, su *SafeUser) (common.Integer, error) {
 	if su == nil {
-		return common.Zero, fmt.Errorf("safe user is nil")
+		return common.Integer{}, fmt.Errorf("safe user is nil")
 	}
 	return UserAssetBalance(ctx, su.UserId, assetId, su)
 }
@@ -106,7 +106,7 @@ func UserAssetBalance(ctx context.Context, userID, assetId string, su *SafeUser)
 		previousOffset := offset
 		outputs, err := ListOutputs(ctx, membersHash, 1, assetId, OutputStateUnspent, offset, 500, su)
 		if err != nil {
-			return common.Zero, err
+			return common.Integer{}, err
 		}
 		if len(outputs) > 0 {
 			offset = outputs[len(outputs)-1].Sequence
@@ -122,7 +122,7 @@ func UserAssetBalance(ctx context.Context, userID, assetId string, su *SafeUser)
 			break
 		}
 		if offset <= previousOffset {
-			return common.Zero, fmt.Errorf("output pagination did not advance beyond sequence %d", previousOffset)
+			return common.Integer{}, fmt.Errorf("output pagination did not advance beyond sequence %d", previousOffset)
 		}
 	}
 	return total, nil
