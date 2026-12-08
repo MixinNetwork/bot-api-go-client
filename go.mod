@@ -6,7 +6,7 @@ require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/MixinNetwork/go-number v0.2.0
 	github.com/MixinNetwork/mixin v0.19.12
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/pkg/errors v0.9.1
