@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
 )
 
 type User struct {
@@ -160,6 +162,9 @@ func GetUsers(ctx context.Context, userIds []string, su *SafeUser) ([]*User, err
 }
 
 func SearchUser(ctx context.Context, query string, su *SafeUser) (*User, error) {
+	if strings.IndexFunc(query, unicode.IsSpace) >= 0 {
+		return nil, NotFoundError(ctx)
+	}
 	url := fmt.Sprintf("/search/%s", query)
 	req, err := newSignedRequest(ctx, "GET", url, nil, su)
 	if err != nil {
