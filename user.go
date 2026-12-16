@@ -31,6 +31,7 @@ type User struct {
 	Membership      Membership `json:"membership"`
 	AppId           string     `json:"app_id"`
 	ServerPublicKey string     `json:"server_public_key"`
+	IsDeactivated   bool       `json:"is_deactivated"`
 }
 
 type UserMeView struct {
