@@ -29,7 +29,7 @@ require (
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/maypok86/otter/v2 v2.4.0 // indirect
 	github.com/pelletier/go-toml v1.9.5 // indirect
-	github.com/quic-go/quic-go v0.66.0 // indirect
+	github.com/quic-go/quic-go v0.67.0 // indirect
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
 	github.com/xrash/smetrics v0.0.0-20261013231157-39c47d93efba // indirect
 	github.com/zeebo/blake3 v0.3.0 // indirect

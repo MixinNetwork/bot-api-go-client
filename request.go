@@ -113,7 +113,7 @@ func doRequest(req *http.Request) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode > 202 {
 		return nil, errors.Wrap(ServerError(req.Context(), nil), fmt.Sprintf("response status code %d %s", resp.StatusCode, requestID))
 	}
 	return io.ReadAll(resp.Body)
@@ -147,7 +147,7 @@ func SimpleRequest(ctx context.Context, method, path string, body []byte) ([]byt
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode > 202 {
 		return nil, errors.Wrap(ServerError(ctx, nil), fmt.Sprintf("response status code %d", resp.StatusCode))
 	}
 	return io.ReadAll(resp.Body)
